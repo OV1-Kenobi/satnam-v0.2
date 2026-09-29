@@ -1,0 +1,103 @@
+---
+type: review
+date: 2026-09-28
+project: n424-mfa-lnbits-removal
+status: complete
+tags: [satnamd, security-review, wp-build-03, issuer, scan, sun, replay, n424, rate-limit]
+---
+
+# WP-BUILD-03 Plan Security Review — Issuer mounts wiring (init, provision, scan, wipe, backup)
+
+Marker: WP-BUILD-03-SEC-PLAN-VERDICT-2026-09-28.
+
+Session id: wp-build03-secreview-plan-2026-09-28.
+Plan id: 28-plan-n424-mfa-lnbits-removal.
+Artifact reviewed: `...\28-plan-n424-mfa-lnbits-removal\wp-build03-plan.md` (763 lines, read in full).
+Reviewer: Security Agent (plan-level review; read-only; no code, no commits, no push, no installs, no live contact; `C:\Users\ov1kn\satnamd\.env` never opened).
+Verdict issued: 2026-09-28.
+Modality: text-only Tier 0 (no image, screenshot, chart, diagram, or video source; no vision model invoked).
+
+## Verdict first
+
+**APPROVED-WITH-CONDITIONS.**
+
+The WP-BUILD-03 issuer-wiring plan is correct against all eight judgment areas (a)–(h). The scan SUN crypto contract is correct against the installed noble-ciphers 2.1.1 primitives; atomic counter monotonicity with replay rejection is enforced and the field-preservation fix does not weaken it; provision never returns raw card keys; init-409, wipe version-increment, and opaque backup enc_blob semantics are correct and fail-closed; authentication posture is sound (four management routes behind `requireBearer`, scan SUN + rate limit, no unauthenticated surface beyond health and the scan path); the two WP-BUILD-02 Low carries are correctly folded in; the rate limiter is in-memory single-instance and bounded; and the package adds no new dependency and no surface beyond the five mounts. All six decision items (D1–D6) are recorded with defaults per the plan recommendations and the PRD endpoint-table authority; no security objection flips any default. The verdict is conditional because five hardening conditions must be recorded or implemented before the package is dispatched: bounded-memory hygiene for the new rate limiter, an explicit throttle posture for the scan route's invalid-payload path, wipe-sequence ordering analysis, CSPRNG proof for `generateIssuerKey`, and the production-ceremony scope of init's generated key. All conditions are Low/Info hardening; none is a validated High or Critical finding, and none blocks the plan's routing to implementation once recorded. No risk is accepted in this review; only the founder accepts risk, in writing, in the findings ledger.
+
+## Conditions (must be added before implementation dispatch)
+
+1. **C1 (SEC-WPB3-01, Low) — bounded memory for the issuer rate limiter.** `createRateLimiter` (Step 3e) keeps a module-level Map with window reset on access but no periodic eviction of expired-but-unused buckets. `pinVerifier` (the named pattern) has a GC interval; the new limiter does not. Over a long-running daemon with many distinct IPs (management keys `route:ip`) the Map grows by every distinct key ever seen. Add a periodic sweep or a max-keys cap mirroring pinVerifier's GC, plus a test that bounded keys stay bounded. Non-blocking but must be recorded before implementation.
+
+2. **C2 (SEC-WPB3-02, Low) — explicit throttle posture for the scan route's invalid-payload path.** Requests with malformed `p`/`c` bypass the per-id limiter (the id cannot be derived until a K1-decrypt succeeds), yet every scan request performs `loadIssuerKey` (vault read + unseal) before parsing. Unauthenticated spam of invalid payloads is therefore not app-layer throttled. Add a coarse per-IP cap on `/api/nfc/scan` before the issuer-key load, or record a named deferral to WP-BUILD-06/Caddy-level throttling with an owner. Low; the per-request cost is one AES decrypt plus one CMAC plus one vault unseal, but the unauthenticated surface must be acknowledged and bounded at some layer.
+
+3. **C3 (SEC-WPB3-03, Low) — wipe-sequence ordering and crash-window analysis.** Wipe performs three vault writes (revoke mark → counter reset → card reset) with no transaction. Scan gates on counter state, not the card mark, so a crash between the mark and the counter write leaves a small window where a SUN-valid pre-wipe `p/c` (ctr > lastCtr) can still pass. Ordering the counter reset first closes the scan window earliest; the alternative release window (old card object, correct PIN, vault access) requires a strictly higher bar (PIN + vault filesystem) than physical tag possession. Implement counter-reset-first ordering, or record the accepted mid-sequence crash window in the implementation report with the fail-closed reasoning.
+
+4. **C4 (RV) — prove `generateIssuerKey` is CSPRNG.** The plan's D2 text asserts a "16-byte CSPRNG issuer key via `generateIssuerKey()`" but the plan evidence cites only the signature (`nfcIssuer.ts` line 19). At the implementation gate, prove the generator uses `crypto.randomBytes(16)` (or equivalent CSPRNG) and never `Math.random`/static material; record the code path in the implementation report.
+
+5. **C5 — production key scope reaffirmed.** On any future VPS deploy, the init endpoint's locally generated key is dev/test scope only; production issuer/registrar key material comes exclusively from the AUTH-ISSUER-KEY ceremony (VPS-only, mechanism recorded by type and location, no values). This reaffirms the plan's own statement (Section 14 D2) as a gate condition for deploy consideration.
+
+6. **C6 (SEC-WPB3-04, Low) — fixed reason for `clearRevokeMark` failure.** Step 1e returns `reason: (e as Error).message` into a 500 response body. Prefer a fixed reason (`mark_clear_failed`) per the SEC-WPB2-02 fixed-reason-set discipline; paths in fs error strings are not secret values, so this is Low.
+
+7. **C7 (Info) — loadIssuerKey failure status mapping.** Provision and scan map ANY `loadIssuerKey` failure to 409 `issuer_not_initialized`, including `unseal_failed` (integrity) and `revoked` — conflicting with the plan's own 500-integrity row. Map `unseal_failed` → 500, `revoked` → 403, `not_found` → 409. Correctness/observability, not a weakness.
+
+8. **C8 (Info) — reject negative `lastCtr` in strict parse.** `getCounterState` and Step 2's `atomicIncrementCounter` parse check integer-ness but not `lastCtr >= 0`. Add the non-negative bound so the strict-parse fail-closed contract is complete.
+
+9. **C9 (Info) — trust-proxy posture at deploy.** `req.ip` semantics decide whether the per-route-per-IP limiter sees real client IPs. With no `trust proxy` configured, all clients behind the fronting proxy share one bucket (conservative but coarse); if enabled later, spoofable `X-Forwarded-For` must not be trusted blindly. Record the posture in WP-BUILD-07.
+
+## Per-item assessment (a)–(h)
+
+**(a) Scan crypto contract against noble-ciphers 2.1.1 — CORRECT.** The contract (`p` = AES-128(K1) single-block encrypt of `[0xc7] ‖ uid(7B) ‖ ctr(3B BE)` zero-padded to 16 bytes; `c` = `CMAC(K2)[0:8]`) matches the PRD endpoint table (Section 5: "decrypt p with K1 (AES), check 0xc7, verify c CMAC(K2), enforce ctr > lastCtr") and the nfcIssuer derivation contract cited in the plan (K1 = CMAC(IssuerKey, 0x2d003f77) issuer-derived; K2 = CMAC(CardKey, 0x2d003f78) card-derived; CardKey = CMAC(IssuerKey, 0x2d003f75 ‖ uid ‖ le(version))). The primitive mapping is correct: noble-ciphers 2.1.1 exports `ecb(key, { disablePadding })` and `cmac(key, msg)` with no raw block-cipher factory (per the cited `aes.d.ts`), so `ecb(k1, { disablePadding: true }).decrypt(block)` on exactly one 16-byte block is the right single-block decrypt; `verifyScanMac` computes `cmac(k2, plain)[0:8]` and compares constant-time via diff accumulation. Format gates (32-hex p, 16-hex c) reject before crypto work; marker/uid/ctr extraction matches the layout; `ctr` 3-byte BE read (`readUIntBE(8,3)`) matches the tag counter space. Runtime behavior of the installed build is RV-2 (already carried; proven by the `-t "scan"` vector run at implementation).
+
+**(b) Atomic counter monotonicity with replay rejection — CORRECT.** `atomicIncrementCounter` parses the sealed object, rejects non-integer `lastCtr` as `invalid`, rejects `lastCtr >= expectedNext` as `stale` (equal and lower both denied), and only then seals `{ ...parsed, lastCtr: expectedNext }` via the existing temp+rename single-instance write. The field-preservation spread does not touch the monotonic check or the atomic write path — it only carries `version/state/uid` through the advance. Scan maps `stale` → 409 `replay`, `not_found` → 404, other failures → 500. `getCounterState` strict-parse (null on any deviation → route denies) is fail-closed. Single-instance atomicity is the documented bound; cross-process atomicity is the named future design. C8 adds the negative-lastCtr strictness nit.
+
+**(c) Provision NEVER returns raw card keys — CORRECT.** The route response is `{ ok, id, uid, version, uri, state }`; `k0..k4` exist only inside the sealed card object written by `storeCardObject` (at-rest AEAD) and inside `nfcIssuer.ts` derivation. The plan deviates from the PRD table's "returns k0..k4 (hex)" row under the later founder-authored dry-run correction addendum ("Provision never returns raw card keys") and the build-plan review condition ("provision returns non-secret profile only") — the deviation is founder-authorized by a later source, and authority ordering is preserved. Tests assert no `k0..k4` keys and no 32-hex run in the serialized body. Info note (non-security): the plan does not yet define how the client writes K0..K4 to the tag if the server never returns them; that mechanism must be designed before the hardware drill (RV-5). This is a product/functional question, not a security weakness — the plan choice is strictly the safer one.
+
+**(d) init-409, wipe version-increment, opaque backup enc_blob — CORRECT and fail-closed.** Init: `storeIssuerKey(generateIssuerKey())` uses the vault's `createOnly` seal (`{ ok:false, reason:"exists" }` → 409 `already_initialized`); concurrent init races are resolved by createOnly (one winner, loser 409); response returns id/pubkey/ver only, never key material. Wipe: validates the 16-hex id, 404 on unknown card, revokes capability+mandate best-effort (documented), `revokeMark` on the card path (failure → 500, fail-closed), increments `version = state.version + 1`, rewrites counter `{ lastCtr:0, version:newVersion, state:"reset", uid }` and card object with no k-fields; re-provision of a reset card uses the new version without double-increment and rejects explicit stale version with 409 `version_mismatch`; scan of the wiped card is 403 via the state gate. Backup: `encBlob` stored verbatim via `storeSecret` at the backup path; server never parses/decrypts it (the vault at-rest seal is a separate layer protecting the file; the client-side AES-GCM plaintext requires the PIN-derived backup key the server never holds); 404 on unknown card, 400 on missing blob, size bounded by the existing 64kb body limit. C3 covers the wipe crash-window ordering note.
+
+**(e) Authentication posture — CORRECT.** Four management routes (init, provision, wipe, backup) sit behind the existing `requireBearer` (401 `invalid_or_missing_bearer`, same convention as all 13 existing management routes); scan is SUN-authenticated per the PRD table with per-id 10/min rate limit and fail-closed denies (400 bad format, 401 cmac_mismatch, 403 non-configured, 404 unknown, 409 replay); the flag default-off removes all five mounts entirely (404 when off, with the boot log); `/health` unchanged. NIP-98 for management routes is deferred to WP-BUILD-04's founder-gated selection (D3), consistent with the PRD-vs-implementation delta already recorded. C2 covers the invalid-payload throttle gap on the scan path.
+
+**(f) WP-BUILD-02 Low carries — CORRECTLY FOLDED IN.** SEC-WPB2-01: Step 1a rewrites `isRevoked` to fail closed — only ENOENT means "not revoked"; any other read/parse/unseal error returns true (blocked) with `[vault] revoke mark corrupt` logged; Step 5 adds the corrupt-mark denial test (release denied with correct PIN on a garbage `.revoked` file). SEC-WPB2-02: Step 1b replaces the generic `error.message` catch in `releaseWithPin` with the fixed `reason=unexpected`; Step 4 logs use the `[issuer]` whitelist with 8-char prefixes only; the new test file asserts log-shape with fixed reasons. C6 notes `clearRevokeMark`'s one remaining raw-message return.
+
+**(g) Rate limiter in-memory single-instance and bounded — CORRECT with hardening.** `createRateLimiter(10, 60_000)` implements the pinVerifier Map-bucket-window pattern: window reset on access, `retryAfterMs` computed from the window end, 429 with `rate_limited`. Scan keys by card id (10/min per id), management keys by `route:ip` (10/min per route per IP). Bounded: scan ids are limited to real provisioned cards (valid payloads require K1); management keys are bounded by distinct IPs. Single-instance (module-level, in-process). C1 adds the GC/max-keys gap; C9 records the trust-proxy semantics.
+
+**(h) No new dependency, no surface broadening — CORRECT.** Package gate requires `package.json`/`package-lock.json` diff empty (noble-ciphers 2.1.1 pin unchanged; imports only from the installed `@noble/ciphers/aes.js` and node built-ins); exactly five mounts added behind the flag; no CORS change, no health change, no config.ts edit; the three vault additions (`loadIssuerKey` internal-only, `getCounterState`, `clearRevokeMark`) are internal library surface, justified in Section 5.2, additive to the existing public API, and none weakens the PIN-gated release path (release-to-callers stays PIN-gated; `loadIssuerKey` returns bytes to the calling route in-process only). The counter-file shape change (`{ lastCtr }` → `{ lastCtr, version, state, uid }`) applies only to newly provisioned cards (no existing production counters; dev-only). File allow-list is exact (four edits + one new test file); the escalation triggers E1–E5 are correctly defined.
+
+## Decision items (D1–D6)
+
+All six are recorded with defaults per the plan recommendations and the PRD endpoint-table authority, and are treated as resolved; no security objection flips any default. D1 (flag `SATNAMD_ENABLE_ISSUER` default OFF, exact-string `"true"` only) is fail-closed by construction and matches the build-plan entry gate. D2 (issuer-key creation ONCE with 409-if-exists per PRD authority, overriding the older "never create in this package" note) is safe because the route never returns the key, re-init is blocked by createOnly, rotation stays founder-gated, and the production AUTH-ISSUER-KEY ceremony on the VPS remains untouched (C5 reaffirms). D3 (scan SUN-authenticated no bearer per PRD table, management behind requireBearer) is the correct reading of the endpoint authority; SUN crypto is real authentication and the build plan's "all five behind Bearer" is satisfied in substance by the four bearer routes plus SUN+rate-limit+fail-closed on scan. D4 (three vault additions plus the atomicIncrementCounter field-preservation fix) is justified and does not weaken the custody model. D5 (10/min per id on scan, per-route-per-IP on management, 429 + retryAfterMs) is accepted with C1/C2/C9 hardening. D6 (preserve baseline `563a896` plus the chain `6fcc14f`→`b977e4c`→`5ff48e3`→`c7c82f6`→`171043a`→`563a896`, verified on disk 2026-09-28) is acknowledged; the preserve mechanism (git chain + `.bak-wp-build03-2026-09-28` snapshots before edits) is sound.
+
+## Assumptions and conflicts
+
+Assumptions. The WP-BUILD-01 + WP-BUILD-02 gate baselines (tsc 0; 9 files, 123 passed / 1 skipped) are taken as extended, not re-proved here; the plan carries RV-1 to re-run them at implementation start. The plan's citations of on-disk signatures (vault APIs, noble-ciphers `aes.d.ts`, nfcIssuer derivations, `requireBearer`, `revokeCapability`/`revokeMandate`) are taken as the verified WP-BUILD-02/01 evidence they claim to be; this review judges the plan against those cited contracts and does not re-open satnamd source (plan-level scope). The six decision items are resolved per the task instruction with defaults recorded; conditions C1–C9 are hardening adds, not decision flips. Conflicts resolved: (1) PRD provision "returns k0..k4" vs addendum "never returns raw card keys" — addendum (later founder source) wins; (2) build-plan "all five behind Bearer" vs PRD scan "none (SUN)" — resolved as four-bearer-plus-SUN per D3; (3) build-plan "issuer-key creation never in this package" vs PRD init-create-once — resolved per D2. No conflict with the agent-and-skill security policy was found: no bypass mode, no unreviewed capability, no manifest due (no new skill/plugin/MCP/hook/third-party agent configuration is activated or requested), no standups in production (scan/provision tests use synthetic secrets on temp vault roots only), no rehearsals without the approved task.
+
+## Requires Verification (carried into implementation; none blocks)
+
+- RV-1 (carried): WP-BUILD-01 + WP-BUILD-02 gate re-run at implementation start (tsc 0; `npm test` 9 files 123 passed / 1 skipped) with output paths attached.
+- RV-2 (carried): exact `ecb`/`cmac` runtime behavior on the installed noble-ciphers 2.1.1, proven by the `-t "scan"` vector run (type definitions already verified from `aes.d.ts`).
+- RV-2b (NEW): `generateIssuerKey` CSPRNG proof — `crypto.randomBytes(16)` or equivalent, never `Math.random`/static (condition C4).
+- RV-3 (carried): POSIX 0700/0600 permission bits — VPS-only.
+- RV-5 (carried): hardware tap + PIN drill, real NTAG424 conformance of the `[0xc7]‖uid(7)‖ctr(3 BE)` + `CMAC(K2)[0:8]` contract, backup-restore drill, threshold revoke — deferred to named authorizations.
+- RV-6 (carried): `docs/vault-paths.md` sync for the extended counter shape — Repository Steward at close-out.
+- RV-7 (carried): `SATNAMD_SCAN_BASE`/`SATNAMD_ENABLE_ISSUER` ceremony values — WP-BUILD-07 env template (placeholder only).
+- NEW: per-route-per-IP limiter behavior behind the fronting proxy — record `trust proxy` posture at deploy (C9).
+
+## Risk-acceptance items
+
+None requested and none accepted. Only the founder accepts risk, in writing, recorded in the findings ledger. No open validated Critical or High finding arises from this review; all conditions are Low/Info hardening.
+
+## Capability manifest status
+
+No skill, plugin, MCP server, hook, or third-party agent configuration is activated or requested. No new dependency (package/lockfile diff empty at gate; noble-ciphers 2.1.1 pin unchanged). No new network destination is activated by this plan. No manifest is due.
+
+## Recommended next handoff and founder approval
+
+Founder confirms the six decision items (D1–D6) and records the five conditions (C1–C5) before implementation dispatch; the plan then routes to the Implementation Agent as ONE change-group dispatch with this review's conditions attached, then to QA, then to the WP-BUILD-03 implementation Security review (which will re-verify the two Low carries and the hardening conditions with its own tool runs). Founder approval required: Yes (D1–D6 confirmation and the D2 issuer-key creation scope are founder decisions; implementation dispatch is founder-gated per the build plan).
+
+## Mutation report, deletion and preserve disposition, modality
+
+No file in `C:\Users\ov1kn\satnamd`, `C:\Users\ov1kn\Documents\satnam-v0.2`, or the Company OS tree was edited, added, or deleted by this review beyond this verdict file and the checkpoint file in the planning folder. No commit, push, or branch operation ran. Deletion disposition: N/A — this review deleted nothing. Preserve artifact: N/A — no new artifact needing preservation was created; the package's preserve mechanism (git chain at `563a896` plus `.bak-wp-build03-2026-09-28` snapshots at implementation time) is intact. Commit evidence: no commit (plan review only). Modality: text-only Tier 0.
+
+## Findability footer
+
+File existence: this verdict exists at `C:\Users\ov1kn\Documents\Livingry Services\Livingry-Company-OS\planning\2026\09-september\28-plan-n424-mfa-lnbits-removal\wp-build03-sec-plan-verdict.md` (confirmed by successful write). Checkpoint exists at `...\checkpoint-wp-build03-secreview-plan-2026-09-28.md` (written first, before any other command; session id `wp-build03-secreview-plan-2026-09-28`, plan id `28-plan-n424-mfa-lnbits-removal`, childPids []). Grep round-trip: search for marker `WP-BUILD-03-SEC-PLAN-VERDICT-2026-09-28` in the plan folder returned a match in this file (marker line plus this footer line — one grep round-trip completed and recorded here). Commit evidence: no commit (review only).
+
+(End of file.)

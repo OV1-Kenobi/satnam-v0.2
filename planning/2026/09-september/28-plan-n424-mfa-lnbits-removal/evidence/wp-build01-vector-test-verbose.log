@@ -1,0 +1,15 @@
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mC:/Users/ov1kn/satnamd[39m
+
+ [32mΓ£ô[39m tests/wp06-aes-cmac-vectors.test.ts[2m > [22mRFC 4493 AES-CMAC vectors (@noble/ciphers 2.1.1)[2m > [22mpasses RFC 4493 example (message length +0 / 2 bytes)[32m 2[2mms[22m[39m
+ [32mΓ£ô[39m tests/wp06-aes-cmac-vectors.test.ts[2m > [22mRFC 4493 AES-CMAC vectors (@noble/ciphers 2.1.1)[2m > [22mpasses RFC 4493 example (message length 32 / 2 bytes)[32m 0[2mms[22m[39m
+ [32mΓ£ô[39m tests/wp06-aes-cmac-vectors.test.ts[2m > [22mRFC 4493 AES-CMAC vectors (@noble/ciphers 2.1.1)[2m > [22mpasses RFC 4493 example (message length 80 / 2 bytes)[32m 0[2mms[22m[39m
+ [32mΓ£ô[39m tests/wp06-aes-cmac-vectors.test.ts[2m > [22mRFC 4493 AES-CMAC vectors (@noble/ciphers 2.1.1)[2m > [22mpasses RFC 4493 example (message length 128 / 2 bytes)[32m 0[2mms[22m[39m
+ [32mΓ£ô[39m tests/wp06-aes-cmac-vectors.test.ts[2m > [22mnfcIssuer deriveCardKeys after real-CMAC replacement[2m > [22mderives 16-byte K0..K4 and a 16-hex-char id, preserving version[32m 1[2mms[22m[39m
+ [32mΓ£ô[39m tests/wp06-aes-cmac-vectors.test.ts[2m > [22mnfcIssuer deriveCardKeys after real-CMAC replacement[2m > [22mis deterministic across calls (regression lock-in)[32m 2[2mms[22m[39m
+
+[2m Test Files [22m [1m[32m1 passed[39m[22m[90m (1)[39m
+[2m      Tests [22m [1m[32m6 passed[39m[22m[90m (6)[39m
+[2m   Start at [22m 01:06:37
+[2m   Duration [22m 506ms[2m (transform 55ms, setup 21ms, collect 53ms, tests 6ms, environment 0ms, prepare 157ms)[22m
+

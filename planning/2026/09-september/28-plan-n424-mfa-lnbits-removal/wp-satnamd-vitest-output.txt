@@ -1,0 +1,319 @@
+
+[1m[46m RUN [49m[22m [36mv3.2.7 [39m[90mC:/Users/ov1kn/satnamd[39m
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mNFC challenge service[2m > [22m[2missues a fresh single-use challenge with 60s expiry
+[22m[39m[nfc] challenge issued challengeId=ebd13fb0-e687-44bd-bc4b-beb9bae3652a sessionId=ebc4de79-ccfb-4d9c-8131-760881ba0b66 hashPrefix=7219d0a457b8 expiresAt=2026-09-28T02:40:19.967Z
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mNFC challenge service[2m > [22m[2mrejects replay of a consumed challenge (stale)
+[22m[39m[nfc] challenge issued challengeId=bd7ed1ac-05be-47bd-9ac6-e434a3007679 sessionId=d992610f-7ffb-4bca-9c5c-f8ae6b311037 hashPrefix=d17160509ba3 expiresAt=2026-09-28T02:40:19.969Z
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mNFC challenge service[2m > [22m[2mrejects expired challenge
+[22m[39m[nfc] challenge issued challengeId=eadf79fc-75c6-4391-b707-ea7deea76275 sessionId=33f39b30-d384-43c4-a3e7-e6f25677f968 hashPrefix=c16b1520403c expiresAt=2026-09-28T02:40:19.970Z
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mNFC dynamic verifier (NTAG 424 simulation)[2m > [22m[2maccepts a correct dynamic HMAC response
+[22m[39m[nfc] challenge issued challengeId=0b29fe02-ae05-4628-9f54-6a275cce6df5 sessionId=a83d225f-2682-4a42-b8ae-ce8e08199aff hashPrefix=ff55eeaedb65 expiresAt=2026-09-28T02:40:19.971Z
+[nfc] verify OK challenge prefix 5fb43f82...
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mNFC dynamic verifier (NTAG 424 simulation)[2m > [22m[2mrejects a static UID / boolean attestation (never static)
+[22m[39m[nfc] challenge issued challengeId=c01789e2-c12e-4e10-ad03-be8dfa579a35 sessionId=a6616a28-08c5-4b79-a7fb-09b33f271ecf hashPrefix=cd88d7ccdc78 expiresAt=2026-09-28T02:40:19.974Z
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mNFC dynamic verifier (NTAG 424 simulation)[2m > [22m[2mrejects wrong response (hmac mismatch)
+[22m[39m[nfc] challenge issued challengeId=9e4f70f8-bcf9-41e7-abf1-360a1ca767f7 sessionId=d8b0ba33-f478-4dd7-89d7-b60d7fe82559 hashPrefix=570f62afa2e6 expiresAt=2026-09-28T02:40:19.975Z
+[nfc] verify FAIL challenge prefix 36684e7d... tagResponse prefix bbbbbbbb...
+
+[90mstdout[2m | tests/wp02-gate.test.ts
+[22m[39m[registrar] loaded from env pubkey=42adcdcc...
+
+[90mstdout[2m | tests/wp03-f1-fix.test.ts
+[22m[39m[registrar] loaded from env pubkey=42adcdcc...
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts
+[22m[39m[registrar] loaded from env pubkey=42adcdcc...
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts
+[22m[39m[registrar] loaded from env pubkey=42adcdcc...
+
+[90mstdout[2m | tests/wp03-gate.test.ts
+[22m[39m[registrar] loaded from env pubkey=42adcdcc...
+
+[90mstdout[2m | tests/wp02-gate.test.ts[2m > [22m[2mAgentMandate (satnam.agent-mandate.v1)[2m > [22m[2mcreates a standing mandate with correct schema and no secrets
+[22m[39m[mandate] issued mandateId=f5fa5bca-7495-4e17-b1a4-3d5ed789a8ca agent=a1a1a1a1... service=transcription ceiling=500 expiresAt=2026-09-29T02:39:20.034Z
+
+[90mstdout[2m | tests/wp03-f1-fix.test.ts[2m > [22m[2mF-1 fix: authority kinds 30078/30079 denied via bunker regardless of allowlist[2m > [22m[2mdenies kind 30078 even when explicitly allowlisted (forged mandate 999999 sats / 365 days)
+[22m[39m[cap] issued sessionId=6ad8ffe9-e8fd-41e4-a1dd-4397941fcf57 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.039Z max_sats=500
+[bunker] deny sessionId=6ad8ffe9 kind=30078 reason=authority_kind_not_allowed_via_bunker relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp02-gate.test.ts[2m > [22m[2mAgentMandate (satnam.agent-mandate.v1)[2m > [22m[2mrevocation immediately invalidates the mandate (re-revoke idempotent)
+[22m[39m[mandate] issued mandateId=a1ff5e8f-1cda-46be-99a3-5cb32dc900b3 agent=a1a1a1a1... service=transcription ceiling=500 expiresAt=2026-09-29T02:39:20.041Z
+[mandate] revoked mandateId=a1ff5e8f-1cda-46be-99a3-5cb32dc900b3 agent=a1a1a1a1...
+[mandate] revoked mandateId=a1ff5e8f-1cda-46be-99a3-5cb32dc900b3 agent=a1a1a1a1...
+
+[90mstdout[2m | tests/wp03-f1-fix.test.ts[2m > [22m[2mF-1 fix: authority kinds 30078/30079 denied via bunker regardless of allowlist[2m > [22m[2mdenies kind 30079 even when explicitly allowlisted (forged session-grant)
+[22m[39m[cap] issued sessionId=993e84e6-98bf-4062-8788-a969f094644d agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.042Z max_sats=500
+[bunker] deny sessionId=993e84e6 kind=30079 reason=authority_kind_not_allowed_via_bunker relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp02-gate.test.ts[2m > [22m[2mAgentMandate (satnam.agent-mandate.v1)[2m > [22m[2mcanonical payload is deterministic and excludes signature/revoked state
+[22m[39m[mandate] issued mandateId=12e9b676-735e-4e09-b71c-cab5fe2d8195 agent=a1a1a1a1... service=transcription ceiling=500 expiresAt=2026-09-29T02:39:20.042Z
+
+[90mstdout[2m | tests/wp03-f1-fix.test.ts[2m > [22m[2mF-1 fix: authority kinds 30078/30079 denied via bunker regardless of allowlist[2m > [22m[2mdenies kind 30078 via NIP-46 envelope path (handleSignEventRequest) with 30078 allowlisted
+[22m[39m[cap] issued sessionId=6eb616d7-8866-4cba-843b-304e70e5f59f agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.043Z max_sats=500
+[bunker] deny sessionId=6eb616d7 kind=30078 reason=authority_kind_not_allowed_via_bunker relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp02-gate.test.ts[2m > [22m[2mAgentMandate (satnam.agent-mandate.v1)[2m > [22m[2mredactForLog hides full pubkeys and nonce
+[22m[39m[mandate] issued mandateId=591bdb44-732b-437c-b9f2-5a0b9b409e7f agent=a1a1a1a1... service=transcription ceiling=500 expiresAt=2026-09-29T02:39:20.043Z
+
+[90mstdout[2m | tests/wp03-f1-fix.test.ts[2m > [22m[2mF-1 fix: authority kinds 30078/30079 denied via bunker regardless of allowlist[2m > [22m[2mallows non-authority kind 5000 when explicitly allowlisted (bunker path not disabled)
+[22m[39m[cap] issued sessionId=ff3ab4f6-d3c0-4e28-8c7b-41a227fa7e04 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.044Z max_sats=500
+[bunker] allow sessionId=ff3ab4f6 kind=5000 reason=allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mPIN verifier[2m > [22m[2mrejects wrong PIN and rate-limits after 5 tries
+[22m[39m[pin] verify FAIL bucket=rate-buc... attempt 1/5
+
+[90mstdout[2m | tests/wp02-gate.test.ts[2m > [22m[2mAgentMandate (satnam.agent-mandate.v1)[2m > [22m[2mlistMandatesByAgent returns only that agent's mandates
+[22m[39m[mandate] issued mandateId=8d3b76ef-900d-4924-9938-a12bfcab63b3 agent=a1a1a1a1... service=transcription ceiling=500 expiresAt=2026-09-29T02:39:20.044Z
+[mandate] issued mandateId=91e32943-2000-4ec8-ab68-6a1a2653bf56 agent=dddddddd... service=transcription ceiling=500 expiresAt=2026-09-29T02:39:20.044Z
+
+[90mstdout[2m | tests/wp03-f1-fix.test.ts[2m > [22m[2mF-1 fix: authority kinds 30078/30079 denied via bunker regardless of allowlist[2m > [22m[2mallows non-authority kind 7000 when explicitly allowlisted
+[22m[39m[cap] issued sessionId=7b749810-1637-46e0-a823-115ca055cf5e agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.045Z max_sats=500
+[bunker] allow sessionId=7b749810 kind=7000 reason=allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mauthorizeAgentSigningRequest() ΓÇö fail-closed policy hook[2m > [22m[2mdenies on missing sessionId / event / relay (fail-closed on missing fields)
+[22m[39m[cap] issued sessionId=1c6328ba-da2c-4be8-af62-bef61f90ef4f agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.052Z max_sats=500
+
+[90mstdout[2m | tests/wp02-gate.test.ts[2m > [22m[2mStrfry event building (no network)[2m > [22m[2mbuilds a valid signed kind 30078 mandate event with d/p tags
+[22m[39m[mandate] issued mandateId=4f964e99-8f49-441c-90ea-170906c2e2b0 agent=a1a1a1a1... service=transcription ceiling=500 expiresAt=2026-09-29T02:39:20.045Z
+
+[90mstdout[2m | tests/wp03-f1-fix.test.ts[2m > [22m[2mF-1 fix: authority kinds 30078/30079 denied via bunker regardless of allowlist[2m > [22m[2mDEFAULT_ALLOWED_KINDS is now [] ΓÇö issueCapability without explicit allowlist produces empty allowlist
+[22m[39m[cap] issued sessionId=e23dbb28-c48c-4f64-b5f1-42fd88e24633 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.045Z max_sats=500
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mauthorizeAgentSigningRequest() ΓÇö fail-closed policy hook[2m > [22m[2mallows active capability + allowed kind + allowed relay + allowed recipient; default allowedKinds = [] (F-1 fix) with explicit non-authority allowlist
+[22m[39m[cap] issued sessionId=1efe473a-3f2b-43af-a8e4-e0281698a032 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.053Z max_sats=500
+[bunker] deny sessionId=1efe473a kind=30078 reason=authority_kind_not_allowed_via_bunker relay=ws://127.0.0.1:7777
+[cap] issued sessionId=c61114d2-258c-42ce-aca4-c827e0fd833f agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.053Z max_sats=500
+[bunker] allow sessionId=c61114d2 kind=5000 reason=allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp03-f1-fix.test.ts[2m > [22m[2mF-1 fix: authority kinds 30078/30079 denied via bunker regardless of allowlist[2m > [22m[2mdenies 30078 even when allowlist contains both authority and non-authority kinds
+[22m[39m[cap] issued sessionId=dae54d73-baf3-4446-8236-7968c329cd29 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.046Z max_sats=500
+[bunker] deny sessionId=dae54d73 kind=30078 reason=authority_kind_not_allowed_via_bunker relay=ws://127.0.0.1:7777
+[bunker] allow sessionId=dae54d73 kind=5000 reason=allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mauthorizeAgentSigningRequest() ΓÇö fail-closed policy hook[2m > [22m[2mdenies wrong event kind (kind_not_allowed)
+[22m[39m[cap] issued sessionId=56229158-7998-4289-a1e4-6a6327527890 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.054Z max_sats=500
+[bunker] deny sessionId=56229158 kind=1 reason=kind_not_allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mauthorizeAgentSigningRequest() ΓÇö fail-closed policy hook[2m > [22m[2mdenies unapproved relay (relay_not_allowed)
+[22m[39m[cap] issued sessionId=1a17ab7c-73ff-4a47-95cf-59bab440c273 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.054Z max_sats=500
+[bunker] deny sessionId=1a17ab7c kind=5000 reason=relay_not_allowed relay=wss://relay.openagents.casa
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mauthorizeAgentSigningRequest() ΓÇö fail-closed policy hook[2m > [22m[2mdenies unapproved recipient (recipient_not_allowed)
+[22m[39m[cap] issued sessionId=61022c1e-ab16-4d78-a726-98e8d2152571 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.055Z max_sats=500
+[bunker] deny sessionId=61022c1e kind=5000 reason=recipient_not_allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp02-gate.test.ts[2m > [22m[2mStrfry event building (no network)[2m > [22m[2mbuilds a valid signed kind 30079 session event from a capability
+[22m[39m[cap] issued sessionId=c7ad2d9b-296f-44db-994f-47ff7cb8a6ec agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.055Z max_sats=500
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mauthorizeAgentSigningRequest() ΓÇö fail-closed policy hook[2m > [22m[2mdenies expired capability (expired)
+[22m[39m[cap] issued sessionId=fac746a7-d161-4be7-9af4-d8079842dca8 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.055Z max_sats=500
+
+ [32mΓ£ô[39m tests/wp03-f1-fix.test.ts [2m([22m[2m7 tests[22m[2m)[22m[32m 10[2mms[22m[39m
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mauthorizeAgentSigningRequest() ΓÇö fail-closed policy hook[2m > [22m[2mdenies revoked capability (approval_required/not_found after delete)
+[22m[39m[cap] issued sessionId=b72643d2-54bb-4e90-b336-1711e47b455f agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.055Z max_sats=500
+[cap] revoked sessionId=b72643d2-54bb-4e90-b336-1711e47b455f
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mauthorizeAgentSigningRequest() ΓÇö fail-closed policy hook[2m > [22m[2mdenies malformed p-tag recipient (invalid_recipient)
+[22m[39m[cap] issued sessionId=ebf21450-8ce3-4a46-98fe-b686bc81ae91 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.056Z max_sats=500
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mReal Schnorr signing (finalizeEvent)[2m > [22m[2msigns an allowed event and the signature passes verifyEvent
+[22m[39m[cap] issued sessionId=c516134d-f6e8-4909-b088-4d6f430ba2a1 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.056Z max_sats=500
+[bunker] allow sessionId=c516134d kind=5000 reason=allowed relay=ws://127.0.0.1:7777
+
+ [32mΓ£ô[39m tests/wp02-gate.test.ts [2m([22m[2m11 tests[22m[2m)[22m[32m 29[2mms[22m[39m
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mFull NIP-46 envelope handling[2m > [22m[2mreturns a result envelope with a verifiable signed event for an allowed request
+[22m[39m[cap] issued sessionId=e4b76d67-16bd-49a8-b902-40c1351b09af agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.069Z max_sats=500
+[bunker] allow sessionId=e4b76d67 kind=5000 reason=allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mFull NIP-46 envelope handling[2m > [22m[2mreturns an error envelope for a denied request (wrong kind)
+[22m[39m[cap] issued sessionId=365b0070-6305-47a3-83e3-a82e11e0343d agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.075Z max_sats=500
+[bunker] deny sessionId=365b0070 kind=1 reason=kind_not_allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mFull NIP-46 envelope handling[2m > [22m[2mreturns an error envelope for malformed params
+[22m[39m[cap] issued sessionId=098499b9-b9d7-434c-83ec-7dc56d1867ed agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.077Z max_sats=500
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mFull NIP-46 envelope handling[2m > [22m[2mrejects non-sign_event methods (method_not_allowed)
+[22m[39m[cap] issued sessionId=f3bb7321-5d17-4ee1-9cb8-c7d20c28995f agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.077Z max_sats=500
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mFull NIP-46 envelope handling[2m > [22m[2mreturns an error envelope for a malformed envelope
+[22m[39m[cap] issued sessionId=3cba57e8-b448-4c68-8bcc-4a9c44066d07 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.077Z max_sats=500
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mF-2 identity binding ΓÇö clientPubkey must equal cap.agent_pubkey[2m > [22m[2mdenies when caller B tries to use A's session (client_identity_mismatch)
+[22m[39m[cap] issued sessionId=a6e64077-ac69-4da6-b8cb-30bf12c9d9d2 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.076Z max_sats=500
+[signerProxy] deny sessionId=a6e64077 reason=client_identity_mismatch client=b2b2b2b2 cap=a1a1a1a1 kind=5000 relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mF-2 identity binding ΓÇö clientPubkey must equal cap.agent_pubkey[2m > [22m[2mdenies B even when B supplies npub form of B (normalized mismatch)
+[22m[39m[cap] issued sessionId=16a19758-d91c-4408-aecb-ea2fe3cd2d3f agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.078Z max_sats=500
+[signerProxy] deny sessionId=16a19758 reason=client_identity_mismatch client=dddddddd cap=a1a1a1a1 kind=5000 relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mF-2 identity binding ΓÇö clientPubkey must equal cap.agent_pubkey[2m > [22m[2mallows when caller A uses A's session with matching hex
+[22m[39m[cap] issued sessionId=58eb9cc2-2e99-4e08-b07e-39dc794eee3c agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.078Z max_sats=500
+[bunker] allow sessionId=58eb9cc2 kind=5000 reason=allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mF-2 identity binding ΓÇö clientPubkey must equal cap.agent_pubkey[2m > [22m[2mallows when caller supplies npub that decodes to AGENT_A
+[22m[39m[cap] issued sessionId=3625d5a4-a421-4e88-961a-97314eb5aabb agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.079Z max_sats=500
+[bunker] allow sessionId=3625d5a4 kind=5000 reason=allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mF-2 identity binding ΓÇö clientPubkey must equal cap.agent_pubkey[2m > [22m[2mdenies with client_identity_mismatch via proxySignEvent (no signing side effect)
+[22m[39m[cap] issued sessionId=cbbd6e6a-6dd7-49aa-bd7f-119ad733abed agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.081Z max_sats=500
+[signerProxy] deny sessionId=cbbd6e6a reason=client_identity_mismatch client=b2b2b2b2 cap=a1a1a1a1 kind=5000 relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mF-2 identity binding ΓÇö clientPubkey must equal cap.agent_pubkey[2m > [22m[2mallows via proxySignEvent and produces a verifiable Schnorr signature
+[22m[39m[cap] issued sessionId=241d56cf-0706-46ee-b2c5-5430e05cbd7b agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.082Z max_sats=500
+[bunker] allow sessionId=241d56cf kind=5000 reason=allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp03-gate.test.ts[2m > [22m[2mRegistrar signPayload seam replaced (real Schnorr, not sha256 demo)[2m > [22m[2mproduces a signature verifiable against the registrar pubkey
+[22m[39m[cap] issued sessionId=6432b22b-ac1b-4796-a454-79be62caa147 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.078Z max_sats=500
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mF-2 identity binding ΓÇö clientPubkey must equal cap.agent_pubkey[2m > [22m[2mdenies when clientPubkey missing (fail-closed)
+[22m[39m[cap] issued sessionId=4be9c572-f6d0-4b47-ad9d-463d5fd64bff agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.091Z max_sats=500
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mPIN verifier[2m > [22m[2mrejects wrong PIN and rate-limits after 5 tries
+[22m[39m[pin] verify FAIL bucket=rate-buc... attempt 2/5
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mF-2 identity binding ΓÇö clientPubkey must equal cap.agent_pubkey[2m > [22m[2mdenies wrong caller even when allowlist contains many kinds (explicit)
+[22m[39m[cap] issued sessionId=2cf9315c-73b1-4505-b95e-7a122b0c558a agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.091Z max_sats=500
+[signerProxy] deny sessionId=2cf9315c reason=client_identity_mismatch client=b2b2b2b2 cap=a1a1a1a1 kind=7000 relay=ws://127.0.0.1:7777
+
+ [32mΓ£ô[39m tests/wp03-gate.test.ts [2m([22m[2m24 tests[22m[2m)[22m[32m 64[2mms[22m[39m
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mPIN verifier[2m > [22m[2mrejects wrong PIN and rate-limits after 5 tries
+[22m[39m[pin] verify FAIL bucket=rate-buc... attempt 3/5
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mProxy inherits F-1 authority-kind guard + kind/relay checks[2m > [22m[2mdenies authority kind 30078 even with matching identity (F-1 guard via proxy)
+[22m[39m[cap] issued sessionId=be540485-6a4b-41d9-b72e-733d74cab452 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.091Z max_sats=500
+[bunker] deny sessionId=be540485 kind=30078 reason=authority_kind_not_allowed_via_bunker relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mPIN verifier[2m > [22m[2mrejects wrong PIN and rate-limits after 5 tries
+[22m[39m[pin] verify FAIL bucket=rate-buc... attempt 4/5
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mProxy inherits F-1 authority-kind guard + kind/relay checks[2m > [22m[2mdenies authority kind 30079 even with matching identity
+[22m[39m[cap] issued sessionId=bf2b6f20-4db7-435d-ae26-38acc9ef5034 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.092Z max_sats=500
+[bunker] deny sessionId=bf2b6f20 kind=30079 reason=authority_kind_not_allowed_via_bunker relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mPIN verifier[2m > [22m[2mrejects wrong PIN and rate-limits after 5 tries
+[22m[39m[pin] verify FAIL bucket=rate-buc... attempt 5/5
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mProxy inherits F-1 authority-kind guard + kind/relay checks[2m > [22m[2mdenies wrong kind (kind_not_allowed) even with correct identity
+[22m[39m[cap] issued sessionId=47832bd3-e789-48f1-a119-18ebb4d560d4 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.092Z max_sats=500
+[bunker] deny sessionId=47832bd3 kind=1 reason=kind_not_allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mProxy inherits F-1 authority-kind guard + kind/relay checks[2m > [22m[2mdenies wrong relay (relay_not_allowed) even with correct identity
+[22m[39m[cap] issued sessionId=e75a7ef3-7698-4b44-9ad1-4be01b8d1e21 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.092Z max_sats=500
+[bunker] deny sessionId=e75a7ef3 kind=5000 reason=relay_not_allowed relay=wss://relay.openagents.casa
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mCapability issuance (20-min TTL)[2m > [22m[2missues a narrow signed capability with correct scope and no secrets
+[22m[39m[cap] issued sessionId=c0e8650a-880f-4889-aaa1-08eb9972b26e agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.282Z max_sats=500
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mProxy inherits F-1 authority-kind guard + kind/relay checks[2m > [22m[2mdenies when default allowlist is empty (empty_allowed_kinds) even with correct identity
+[22m[39m[cap] issued sessionId=e1b13144-b2eb-4817-b86d-36fd4cba864a agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.093Z max_sats=500
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mCapability issuance (20-min TTL)[2m > [22m[2mvalidates active then expired, and revoke kills it
+[22m[39m[cap] issued sessionId=190a2783-112b-4311-ace5-187986f6f30a agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.283Z max_sats=500
+[cap] issued sessionId=d64c33c9-c5e4-4176-84bb-ef76b6ee72fa agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.283Z max_sats=500
+[cap] revoked sessionId=d64c33c9-c5e4-4176-84bb-ef76b6ee72fa
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mProxy inherits F-1 authority-kind guard + kind/relay checks[2m > [22m[2mdenies unapproved recipient (recipient_not_allowed)
+[22m[39m[cap] issued sessionId=ed07b687-6cae-4691-a715-5599765af591 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.093Z max_sats=500
+[bunker] deny sessionId=ed07b687 kind=5000 reason=recipient_not_allowed relay=ws://127.0.0.1:7777
+
+[90mstdout[2m | tests/wp01-gate.test.ts[2m > [22m[2mCapability issuance (20-min TTL)[2m > [22m[2mcanonical payload is deterministic and excludes signature
+[22m[39m[cap] issued sessionId=ecb37b75-1ff1-42f3-85cb-3ba702d16b57 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.283Z max_sats=500
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mmapHermesSigningRequest helper + normalizePubkey round-trip[2m > [22m[2mmaps Hermes request fields to ProxySigningRequest
+[22m[39m[cap] issued sessionId=648fb4fc-9bf4-40ad-a04f-51de92bbf246 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.094Z max_sats=500
+
+[90mstdout[2m | tests/wp05-signer-proxy.test.ts[2m > [22m[2mProxy does not log secrets (content/bearer) ΓÇö log shape[2m > [22m[2mlog line for deny does not contain event content or bearer
+[22m[39m[cap] issued sessionId=f5f797a6-dac5-494c-990c-a8b9828a5adc agent=a1a1a1a1... expiresAt=2026-09-28T02:59:20.094Z max_sats=500
+
+ [32mΓ£ô[39m tests/wp05-signer-proxy.test.ts [2m([22m[2m18 tests[22m[2m)[22m[32m 21[2mms[22m[39m
+ [32mΓ£ô[39m tests/wp01-gate.test.ts [2m([22m[2m11 tests[22m[2m)[22m[33m 319[2mms[22m[39m
+   [33m[2mΓ£ô[22m[39m PIN verifier[2m > [22mrejects wrong PIN and rate-limits after 5 tries [33m 307[2mms[22m[39m
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mrejects wrong provider (unauthorized 403)
+[22m[39m[cap] issued sessionId=38eb7f0b-f4cb-4f78-88bd-ce27cf0456f7 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:23.727Z max_sats=500
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mrejects over-cap amount (over_budget 403) ΓÇö cap 500, invoice 501
+[22m[39m[cap] issued sessionId=6b6bbc68-519f-4ad8-b2f5-23188cf52a7a agent=a1a1a1a1... expiresAt=2026-09-28T02:59:23.728Z max_sats=500
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mrejects expired invoice (invoice_expired 400)
+[22m[39m[cap] issued sessionId=b2905d90-0181-432f-ad1e-4c73120f3971 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:23.731Z max_sats=500
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mrejects expired/revoked capability (expired 401)
+[22m[39m[cap] issued sessionId=2a6cb843-1078-4097-a3c4-fcdda5348d5a agent=a1a1a1a1... expiresAt=2026-09-28T02:59:23.732Z max_sats=500
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mvalid small invoice ΓåÆ paid (mock preimage deterministic) and then replay ΓåÆ already_paid 409
+[22m[39m[cap] issued sessionId=c90c7cdf-58c1-4052-91e0-c0cbf44a889d agent=a1a1a1a1... expiresAt=2026-09-28T02:59:23.734Z max_sats=500
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mvalid small invoice ΓåÆ paid (mock preimage deterministic) and then replay ΓåÆ already_paid 409
+[22m[39m[payment] balance check failed reason=wallet_fetch_threw:fetch failed ΓÇö proceeding (mock or degraded)
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mvalid small invoice ΓåÆ paid (mock preimage deterministic) and then replay ΓåÆ already_paid 409
+[22m[39m[payment] intent publish hash=cebbf858 ok=false reason=connect_failed:ws error
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mvalid small invoice ΓåÆ paid (mock preimage deterministic) and then replay ΓåÆ already_paid 409
+[22m[39m[payment] paid hash=cebbf858 amount=3 preimage=7fa49680... job=job-tran
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mdifferent hash with same session ΓåÆ paid independently
+[22m[39m[cap] issued sessionId=6ea2bcf1-cf3e-483b-992e-039d87b00c25 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:23.795Z max_sats=500
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mdifferent hash with same session ΓåÆ paid independently
+[22m[39m[payment] receipt publish hash=cebbf858 ok=false reason=connect_failed:ws error
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mdifferent hash with same session ΓåÆ paid independently
+[22m[39m[payment] balance check failed reason=wallet_fetch_threw:fetch failed ΓÇö proceeding (mock or degraded)
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mdifferent hash with same session ΓåÆ paid independently
+[22m[39m[payment] intent publish hash=b2700ef7 ok=false reason=connect_failed:ws error
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mdifferent hash with same session ΓåÆ paid independently
+[22m[39m[payment] paid hash=b2700ef7 amount=3 preimage=e7fa6b92... job=job-tran
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mdifferent hash with same session ΓåÆ paid independently
+[22m[39m[payment] receipt publish hash=b2700ef7 ok=false reason=connect_failed:ws error
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mdifferent hash with same session ΓåÆ paid independently
+[22m[39m[payment] balance check failed reason=wallet_fetch_threw:fetch failed ΓÇö proceeding (mock or degraded)
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mdifferent hash with same session ΓåÆ paid independently
+[22m[39m[payment] intent publish hash=a0d69cf9 ok=false reason=connect_failed:ws error
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mdifferent hash with same session ΓåÆ paid independently
+[22m[39m[payment] paid hash=a0d69cf9 amount=4 preimage=dfaa9bc6... job=job-othe
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mamount exactly at cap (500) ΓåÆ allowed
+[22m[39m[cap] issued sessionId=44e0d254-a323-4182-a19d-2e3b506dc234 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:23.856Z max_sats=500
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mamount exactly at cap (500) ΓåÆ allowed
+[22m[39m[payment] receipt publish hash=a0d69cf9 ok=false reason=connect_failed:ws error
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mamount exactly at cap (500) ΓåÆ allowed
+[22m[39m[payment] balance check failed reason=wallet_fetch_threw:fetch failed ΓÇö proceeding (mock or degraded)
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mamount exactly at cap (500) ΓåÆ allowed
+[22m[39m[payment] intent publish hash=8f6a4aa9 ok=false reason=connect_failed:ws error
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mamount exactly at cap (500) ΓåÆ allowed
+[22m[39m[payment] paid hash=8f6a4aa9 amount=500 preimage=3e1b10bc... job=job-tran
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2mrejects malformed bolt11 (invalid_bolt11 400)
+[22m[39m[cap] issued sessionId=181fd63b-1b13-4d15-8009-2dc1c8dbfca6 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:23.888Z max_sats=500
+
+[90mstdout[2m | tests/wp04-payment-broker.test.ts[2m > [22m[2mpayWithPolicy ΓÇö mandate-gated[2m > [22m[2minvalid provider pubkey shape ΓåÆ 400
+[22m[39m[cap] issued sessionId=1ff9640d-e2cd-43fe-941f-f4f320fbf782 agent=a1a1a1a1... expiresAt=2026-09-28T02:59:23.889Z max_sats=500
+
+ [32mΓ£ô[39m tests/wp04-payment-broker.test.ts [2m([22m[2m14 tests[22m[2m)[22m[32m 178[2mms[22m[39m
+[90mstdout[2m | publishPaymentReceipt (C:\Users\ov1kn\satnamd\src\lib\paymentBroker.ts:296:11)
+[22m[39m[payment] receipt publish hash=8f6a4aa9 ok=false reason=connect_failed:ws error
+
+
+[2m Test Files [22m [1m[32m6 passed[39m[22m[90m (6)[39m
+[2m      Tests [22m [1m[32m85 passed[39m[22m[90m (85)[39m
+[2m   Start at [22m 22:39:18
+[2m   Duration [22m 5.74s[2m (transform 1.30s, setup 0ms, collect 7.76s, tests 621ms, environment 1ms, prepare 4.01s)[22m
+
