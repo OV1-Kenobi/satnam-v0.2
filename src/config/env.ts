@@ -38,7 +38,6 @@ interface EnvConfig {
     cashu: boolean;
     nip90: boolean;
     frost: boolean;
-    clink: boolean;
     botMother: boolean;
     lnbits: boolean;
     lnurl: boolean;
@@ -183,7 +182,6 @@ function buildConfig(): EnvConfig {
     cashu:     parseFlag('VITE_ENABLE_CASHU',     false),
     nip90:     parseFlag('VITE_ENABLE_NIP90',     false),
     frost:     parseFlag('VITE_ENABLE_FROST',     false),
-    clink:        parseFlag('VITE_ENABLE_CLINK',            false),
     botMother:    parseFlag('VITE_ENABLE_BOT_MOTHER',       false),
     lnbits:       parseFlag('VITE_ENABLE_LNBITS',           false),
     lnurl:        parseFlag('VITE_ENABLE_LNURL',            false),
@@ -305,12 +303,6 @@ export function isFrostEnabled(): boolean {
 
 export type { EnvConfig };
 
-/**
- * Phase 0 Dry-Run: pure CLINK.
- */
-export function isClinkEnabled(): boolean {
-  return getConfig().features.clink;
-}
 export function isBotMotherEnabled(): boolean {
   return getConfig().features.botMother;
 }

@@ -1,14 +1,22 @@
 /**
- * Satnam v2 — Groups Page
+ * Satnam v0.2 — Groups Page
  * Phase 2: FROST DKG ceremony + NIP-26 delegation graph management.
  *
  * Provides full group management:
  * - Create new groups (FROST DKG)
  * - View existing group members
  * - Assign/revoke roles via NIP-26 delegation
+ *
+ * Identity source (RV-1, plan 28-plan-n424-mfa-lnbits-removal): the current
+ * user's hex pubkey resolves from the NIP-07 browser extension
+ * (`window.nostr.getPublicKey`) — the existing authenticated auth path, cf.
+ * `src/pages/AuthPage.tsx` (`hasNip07Extension`, `Nip07View.handleConnect`).
+ * No vault/relay group-list source exists for this page's Group shape
+ * (FROST `listGroups()` returns BfProfile, a different domain), so the list
+ * renders the honest empty state until a canonical source is introduced.
  */
 
-import { useState, useMemo } from 'react';
+import { useState, useMemo, useEffect, useCallback } from 'react';
 import { Helmet } from 'react-helmet-async';
 
 import GroupCreateFlow from '../components/groups/GroupCreateFlow.js';
@@ -33,13 +41,26 @@ interface Group {
 type View = 'list' | 'create' | 'group' | 'assign-role';
 
 // ---------------------------------------------------------------------------
-// Mock data (replaced by real data from vault/relay in production)
+// Identity resolution (C1: existing authenticated source only — NIP-07)
 // ---------------------------------------------------------------------------
 
-const MOCK_CURRENT_PUBKEY =
-  'a1b2c3d4e5f6a7b8c9d0e1f2a3b4c5d6e7f8a9b0c1d2e3f4a5b6c7d8e9f0a1b2';
+type Nip07Window = Window & { nostr?: { getPublicKey(): Promise<string> } };
 
-const MOCK_GROUPS: Group[] = [];
+/**
+ * Resolve the current user's hex pubkey from the NIP-07 extension.
+ * Returns null when no extension is present (unresolved, not an error).
+ * Throws when the extension is present but returns an invalid key.
+ */
+async function resolveCurrentUserPubkey(): Promise<string | null> {
+  if (typeof window === 'undefined') return null;
+  const nostr = (window as Nip07Window).nostr;
+  if (!nostr || typeof nostr.getPublicKey !== 'function') return null;
+  const pubkey = await nostr.getPublicKey();
+  if (!pubkey || typeof pubkey !== 'string' || !/^[0-9a-fA-F]{64}$/.test(pubkey.trim())) {
+    throw new Error('Identity extension returned an invalid public key.');
+  }
+  return pubkey.trim().toLowerCase();
+}
 
 // ---------------------------------------------------------------------------
 // Group card
@@ -120,7 +141,7 @@ function EmptyGroups({ onCreate }: { onCreate: () => void }) {
 // Group detail view
 // ---------------------------------------------------------------------------
 
-function GroupDetail({
+export function GroupDetail({
   group,
   currentUserPubkey,
   currentUserRole,
@@ -133,6 +154,10 @@ function GroupDetail({
   onAssignRole: (pubkey: string) => void;
   onBack: () => void;
 }) {
+  // C2 authorization boundary: membership is visible to members only.
+  // An unresolved/unknown viewer ('' or non-member pubkey) sees a refusal,
+  // never the member list.
+  const isMember = group.members.some(m => m.pubkey === currentUserPubkey);
   return (
     <div className="space-y-6">
       {/* Header */}
@@ -172,7 +197,7 @@ function GroupDetail({
           <h3 className="text-sm font-medium text-[#a0a0a0] uppercase tracking-widest">
             Members
           </h3>
-          {(currentUserRole === RoleType.Guardian || currentUserRole === RoleType.Steward) && (
+          {isMember && (currentUserRole === RoleType.Guardian || currentUserRole === RoleType.Steward) && (
             <button
               onClick={() => onAssignRole('')}
               className="text-xs text-[#F7931A] hover:underline"
@@ -182,12 +207,19 @@ function GroupDetail({
           )}
         </div>
 
-        <GroupMemberList
-          members={group.members}
-          currentUserPubkey={currentUserPubkey}
-          currentUserRole={currentUserRole}
-          onAssignRole={onAssignRole}
-        />
+        {isMember ? (
+          <GroupMemberList
+            members={group.members}
+            currentUserPubkey={currentUserPubkey}
+            currentUserRole={currentUserRole}
+            onAssignRole={onAssignRole}
+          />
+        ) : (
+          <div className="card text-center py-12">
+            <p className="text-sm text-[#a0a0a0]">You are not a member of this group.</p>
+            <p className="text-xs text-[#555555] mt-1">Membership is visible to members only.</p>
+          </div>
+        )}
       </div>
     </div>
   );
@@ -201,23 +233,60 @@ export default function GroupsPage() {
   const [view, setView] = useState<View>('list');
   const [selectedGroup, setSelectedGroup] = useState<Group | null>(null);
   const [assignRolePubkey, setAssignRolePubkey] = useState('');
-  const [groups, setGroups] = useState<Group[]>(MOCK_GROUPS);
+  // No canonical group-list source exists for this page's Group shape yet
+  // (plan 28-plan-n424-mfa-lnbits-removal RV-1 fallback): honest empty state.
+  // Groups created in-session via GroupCreateFlow accumulate here.
+  const [groups, setGroups] = useState<Group[]>([]);
+  // C1: current-user pubkey from the NIP-07 extension; null while unresolved.
+  const [currentUserPubkey, setCurrentUserPubkey] = useState<string | null>(null);
+  const [identityLoading, setIdentityLoading] = useState(true);
+  // C7: fetch failures surface as a distinct error — never as silent empty,
+  // and never by overwriting already-loaded groups.
+  const [identityError, setIdentityError] = useState<string | null>(null);
 
-  // Determine current user's role in selected group
+  const loadIdentity = useCallback(async () => {
+    setIdentityLoading(true);
+    setIdentityError(null);
+    try {
+      const pubkey = await resolveCurrentUserPubkey();
+      setCurrentUserPubkey(pubkey);
+    } catch (err) {
+      setIdentityError(err instanceof Error ? err.message : 'Could not load your identity.');
+      setCurrentUserPubkey(null);
+    } finally {
+      setIdentityLoading(false);
+    }
+  }, []);
+
+  useEffect(() => {
+    void loadIdentity();
+  }, [loadIdentity]);
+
+  // Determine current user's role in selected group.
+  // C2 least privilege: unresolved identity defaults to Adult with
+  // privileged actions disabled.
   const currentUserRole = useMemo(() => {
     if (!selectedGroup) return RoleType.Adult;
-    const member = selectedGroup.members.find(m => m.pubkey === MOCK_CURRENT_PUBKEY);
+    if (!currentUserPubkey) return RoleType.Adult;
+    const member = selectedGroup.members.find(m => m.pubkey === currentUserPubkey);
     return member?.role ?? RoleType.Adult;
-  }, [selectedGroup]);
+  }, [selectedGroup, currentUserPubkey]);
 
   const handleGroupCreated = (pubkey: string) => {
+    // C2 fail-closed: creating a group attributes Guardian membership, so a
+    // resolved identity is required. Never invent or substitute a pubkey.
+    if (!currentUserPubkey) {
+      setIdentityError('Connect an identity to create a group.');
+      setView('list');
+      return;
+    }
     const newGroup: Group = {
       pubkey,
       name: 'New Group',
       threshold: 2,
       totalParticipants: 3,
       members: [{
-        pubkey: MOCK_CURRENT_PUBKEY,
+        pubkey: currentUserPubkey,
         role: RoleType.Guardian,
         delegationChainValid: true,
         isOnline: true,
@@ -259,8 +328,30 @@ export default function GroupsPage() {
                 )}
               </div>
 
-              {groups.length === 0 ? (
-                <EmptyGroups onCreate={() => setView('create')} />
+              {identityLoading ? (
+                <div className="text-center py-16 space-y-4" role="status" aria-live="polite">
+                  <p className="text-sm text-[#a0a0a0]">Loading groups…</p>
+                </div>
+              ) : identityError ? (
+                <div className="card text-center py-12 space-y-4" role="alert">
+                  <p className="text-sm text-red-400">Could not load your identity.</p>
+                  <p className="text-xs text-[#555555] max-w-xs mx-auto">{identityError}</p>
+                  <button
+                    onClick={() => void loadIdentity()}
+                    className="inline-flex items-center gap-2 px-6 py-3 rounded-xl bg-[#F7931A] text-black font-medium hover:bg-[#c46e00] transition-all duration-150"
+                  >
+                    Retry
+                  </button>
+                </div>
+              ) : groups.length === 0 ? (
+                <>
+                  {!currentUserPubkey && (
+                    <p className="text-center text-xs text-[#555555]">
+                      No identity connected — connect a NIP-07 extension to create groups.
+                    </p>
+                  )}
+                  <EmptyGroups onCreate={() => setView('create')} />
+                </>
               ) : (
                 <div className="space-y-3">
                   {groups.map(group => (
@@ -290,7 +381,7 @@ export default function GroupsPage() {
           {view === 'group' && selectedGroup && (
             <GroupDetail
               group={selectedGroup}
-              currentUserPubkey={MOCK_CURRENT_PUBKEY}
+              currentUserPubkey={currentUserPubkey ?? ''}
               currentUserRole={currentUserRole}
               onAssignRole={(pubkey) => {
                 setAssignRolePubkey(pubkey);
@@ -316,5 +407,3 @@ export default function GroupsPage() {
     </>
   );
 }
-
-
