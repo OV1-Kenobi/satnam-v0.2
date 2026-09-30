@@ -33,9 +33,27 @@ import {
   generateMnemonic12,
   importFromNsec,
 } from '../lib/identity/keygen';
-import { getWhitelistedDomains, resolveRequestedDomain } from '../lib/identity/domain-whitelist';
+import { resolveRequestedDomain } from '../lib/identity/domain-whitelist';
 import { getVault } from '../lib/vault/vault';
 import { buildNip98AuthHeader } from '../lib/nip98/construct';
+// CR-Claim/Foundry (plan 29-plan-claim-foundry-ui, §10 item 27): the choice
+// screen, the Bot-Mother birth sequence, the optional multi-signature opt-in,
+// the shared confirmation, and the ONE dry/live triplet component.
+import { ClaimPathChoice } from '../components/claim/ClaimPathChoice';
+import { BotMotherBirthSequence } from '../components/claim/BotMotherBirthSequence';
+import { MultisigOptIn } from '../components/claim/MultisigOptIn';
+import { ClaimConfirmation } from '../components/claim/ClaimConfirmation';
+import { ModeGate } from '../components/claim/ModeGate';
+import { CROSS_DOMAIN_NOTE, DOMAIN_LINE_LABEL } from '../content/claim';
+import {
+  MANUAL_REGISTER_LIVE_AUTHORIZED,
+  REGISTER_IDENTITY_PATH,
+  WRITING_VERBS,
+  pillLabelFor,
+  type BirthCall,
+  type ClaimPath,
+  type WriteMode,
+} from '../lib/claim/claim-path';
 
 // ============================================================================
 // Types
@@ -830,18 +848,39 @@ function GenerateView({ onBack }: GenerateViewProps): React.JSX.Element {
 // ============================================================================
 
 function RegisterView({ onBack }: { onBack: () => void }): React.JSX.Element {
+  // Which of the two entry paths the person chose. Null until they choose, and
+  // the choice carries no side effect: no availability call is issued, and
+  // nothing is written, before a path is picked.
+  const [claimPath, setClaimPath] = useState<ClaimPath | null>(null);
   const [username, setUsername] = useState('');
   const [lud16, setLud16] = useState('');
-  const [selectedDomain, setSelectedDomain] = useState('');
   const [registeredNip05, setRegisteredNip05] = useState('');
+  const [ownerNpub, setOwnerNpub] = useState('');
   const [checking, setChecking] = useState(false);
   const [available, setAvailable] = useState<boolean | null>(null);
   const [reason, setReason] = useState('');
   const [registering, setRegistering] = useState(false);
   const [registered, setRegistered] = useState(false);
+  const [confirmed, setConfirmed] = useState(false);
+  const [birthMode, setBirthMode] = useState<WriteMode>('dry');
   const [error, setError] = useState<SatnamError | null>(null);
 
-  const whitelistedDomains = getWhitelistedDomains();
+  const navigate = useNavigate();
+
+  // Decision 4: the per-check domain picker is REMOVED. The address resolves from
+  // the PRIMARY root only through the existing resolver, and is rendered as a
+  // static, non-interactive line with the resolver dependency stated on screen.
+  const resolvedDomain = resolveRequestedDomain(undefined) ?? 'my.satnam.pub';
+
+  // The manual NIP-05 write is the already-shipped capability, so its live
+  // position is authorized; that is a different fact from the Bot-Mother
+  // live-enrollment gate, which stays closed.
+  const manualMode: WriteMode = 'live';
+
+  // `Approve taps until <date>` — a date, never a share or a PIN.
+  const delegatedTapUntil = new Date(Date.now() + 365 * 24 * 60 * 60 * 1000)
+    .toISOString()
+    .slice(0, 10);
 
   const checkDebounceRef = useRef<ReturnType<typeof setTimeout> | null>(null);
 
@@ -889,10 +928,11 @@ function RegisterView({ onBack }: { onBack: () => void }): React.JSX.Element {
       const npub = identities[0];
       if (!npub) throw new AuthError('No identity in vault. Generate or import one first.');
       const secret = await vault.getNsec(npub);
+      setOwnerNpub(npub);
 
-      const domain = resolveRequestedDomain(selectedDomain);
+      const domain = resolveRequestedDomain(undefined);
       if (!domain) {
-        throw new AuthError(`Domain "${selectedDomain}" is not whitelisted.`);
+        throw new AuthError('No primary domain is configured.');
       }
 
       const url = `${window.location.origin}/.netlify/functions/register-identity`;
@@ -934,113 +974,164 @@ function RegisterView({ onBack }: { onBack: () => void }): React.JSX.Element {
     } finally {
       setRegistering(false);
     }
-  }, [available, username, selectedDomain, lud16]);
+  }, [available, username, lud16]);
+
+  /**
+   * The Bot-Mother path's transport: the SAME NIP-98 signed POST to the SAME
+   * preserved writer route the manual form uses. The secret is read from the
+   * unlocked vault at call time and never held in state.
+   */
+  const sendBirthCall = useCallback(async (call: BirthCall): Promise<void> => {
+    const vault = getVault();
+    if (!vault.isUnlocked()) {
+      throw new AuthError('Vault is locked. Unlock your vault before continuing.');
+    }
+    const identities = await vault.listIdentities();
+    const npub = identities[0];
+    if (!npub) throw new AuthError('No identity in vault. Generate or import one first.');
+    const secret = await vault.getNsec(npub);
+    setOwnerNpub(npub);
+
+    const url = `${window.location.origin}${REGISTER_IDENTITY_PATH}`;
+    const encoded = new TextEncoder().encode(JSON.stringify(call.body));
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: {
+        Authorization: buildNip98AuthHeader(secret, url, 'POST', encoded),
+        'Content-Type': 'application/json',
+      },
+      body: encoded,
+    });
+    const data = (await response.json()) as { success?: boolean; nip05?: string; error?: string };
+    if (!response.ok || !data.success) {
+      throw new AuthError(data.error ?? `Step failed (${response.status})`);
+    }
+    if (data.nip05) setRegisteredNip05(data.nip05);
+  }, []);
 
   if (registered) {
     return (
-      <div className="space-y-6 text-center">
-        <div className="mx-auto flex h-16 w-16 items-center justify-center rounded-full border border-emerald-800/40 bg-emerald-950/20">
-          <CheckIcon className="h-8 w-8 text-emerald-400" />
-        </div>
-        <div>
-          <h3 className="text-lg font-semibold text-white mb-2">Identity Registered</h3>
-          <p className="text-sm text-slate-400">
-            Your NIP-05 identifier is now active:
-          </p>
-          <code className="mt-2 block text-sm font-mono text-bitcoin-400">
-            {registeredNip05 || `${username}@satnam.pub`}
-          </code>
-        </div>
-        <Link
-          to="/dashboard"
-          className="flex items-center justify-center gap-2 w-full rounded-lg bg-bitcoin-500 px-6 py-3 text-sm font-semibold text-white transition-all hover:bg-bitcoin-600"
-        >
-          Go to Dashboard
-        </Link>
-      </div>
+      <ClaimConfirmation
+        nip05={registeredNip05 || `${username}@${resolvedDomain}`}
+        category={resolvedDomain.split('.')[0] ?? 'my'}
+        ownerPubkey={ownerNpub}
+        mode="live"
+        onGoToDashboard={() => navigate('/dashboard')}
+      />
     );
   }
 
   return (
     <div className="space-y-6">
-      <div>
-        <label htmlFor="reg-username" className="block text-sm font-medium text-slate-300 mb-1.5">
-          Choose a username
-        </label>
-        <div className="relative">
-          <input
-            id="reg-username"
-            type="text"
-            value={username}
-            onChange={(e) => handleUsernameChange(e.target.value)}
-            placeholder="satoshi"
-            autoComplete="off"
-            spellCheck={false}
-            maxLength={64}
-            className="w-full rounded-lg border border-slate-700 bg-slate-900 px-4 py-3 pr-32 text-sm text-white placeholder-slate-600 focus:border-bitcoin-500 focus:outline-none focus:ring-1 focus:ring-bitcoin-500 transition-colors"
-          />
-          <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm text-slate-500">
-            @satnam.pub
-          </span>
-        </div>
-        {username.length >= 3 && (
-          <p className={`mt-1.5 text-xs ${checking ? 'text-slate-500' : available ? 'text-emerald-400' : 'text-red-400'}`}>
-            {checking ? 'Checking availability...' : available ? '✓ Available' : `✗ ${reason || 'Not available'}`}
-          </p>
-        )}
-      </div>
+      {/* The branch point leads the view, before any availability call. */}
+      <ClaimPathChoice onSelectPath={setClaimPath} />
 
-      <div>
-        <label htmlFor="reg-domain" className="block text-sm font-medium text-slate-300 mb-1.5">
-          Domain
-        </label>
-        <select
-          id="reg-domain"
-          value={selectedDomain}
-          onChange={(e) => setSelectedDomain(e.target.value)}
-          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-white focus:border-bitcoin-500 focus:outline-none focus:ring-1 focus:ring-bitcoin-500 transition-colors"
-        >
-          {whitelistedDomains.map((d) => (
-            <option key={d} value={d}>
-              @{d}
-            </option>
-          ))}
-        </select>
-        <p className="mt-1.5 text-xs text-slate-500">
-          Whitelisted domains only — additions are configuration, not code.
+      {claimPath === null && (
+        <p className="text-xs text-slate-500" data-testid="path-not-chosen">
+          Choose a path above. Nothing is written until you approve a step.
         </p>
-      </div>
+      )}
 
-      <div>
-        <label htmlFor="reg-lud16" className="block text-sm font-medium text-slate-300 mb-1.5">
-          Lightning address <span className="text-slate-600">(optional)</span>
-        </label>
-        <input
-          id="reg-lud16"
-          type="text"
-          value={lud16}
-          onChange={(e) => setLud16(e.target.value.trim())}
-          placeholder={`you@${whitelistedDomains[0] ?? 'satnam.pub'}`}
-          autoComplete="off"
-          className="w-full rounded-lg border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-white placeholder-slate-600 focus:border-bitcoin-500 focus:outline-none focus:ring-1 focus:ring-bitcoin-500 transition-colors"
-        />
-        <p className="mt-1.5 text-xs text-slate-500">Associate a Lightning address for payments.</p>
-      </div>
+      {claimPath !== null && (
+        <div>
+          <label htmlFor="reg-username" className="block text-sm font-medium text-slate-300 mb-1.5">
+            Choose a username
+          </label>
+          <div className="relative">
+            <input
+              id="reg-username"
+              type="text"
+              value={username}
+              onChange={(e) => handleUsernameChange(e.target.value)}
+              placeholder="satoshi"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={64}
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-4 py-3 pr-32 text-sm text-white placeholder-slate-600 focus:border-bitcoin-500 focus:outline-none focus:ring-1 focus:ring-bitcoin-500 transition-colors"
+            />
+            <span className="absolute right-4 top-1/2 -translate-y-1/2 text-sm text-slate-500">
+              @{resolvedDomain}
+            </span>
+          </div>
+          {username.length >= 3 && (
+            <p className={`mt-1.5 text-xs ${checking ? 'text-slate-500' : available ? 'text-emerald-400' : 'text-red-400'}`}>
+              {checking ? 'Checking availability...' : available ? '✓ Available' : `✗ ${reason || 'Not available'}`}
+            </p>
+          )}
+        </div>
+      )}
 
-      {error && <InlineError error={error} />}
+      {claimPath === 'manual' && (
+        <>
+          {/* Decision 4: static, non-interactive address line — no picker exists. */}
+          <div>
+            <span className="block text-sm font-medium text-slate-300 mb-1.5">{DOMAIN_LINE_LABEL}</span>
+            <p
+              data-testid="resolved-domain"
+              className="rounded-lg border border-slate-800 bg-slate-900/50 px-4 py-3 text-sm text-slate-300"
+            >
+              {username ? `${username}@${resolvedDomain}` : `@${resolvedDomain}`}
+            </p>
+            <p className="mt-1.5 text-xs text-slate-500" data-testid="cross-domain-note">
+              {CROSS_DOMAIN_NOTE}
+            </p>
+          </div>
 
-      <PrimaryButton
-        onClick={handleRegister}
-        loading={registering}
-        disabled={!available || !username || !resolveRequestedDomain(selectedDomain)}
-      >
-        Register{' '}
-        {username
-          ? `${username}@${resolveRequestedDomain(selectedDomain) ?? '—'}`
-          : 'Username'}
-      </PrimaryButton>
+          <div>
+            <label htmlFor="reg-lud16" className="block text-sm font-medium text-slate-300 mb-1.5">
+              Lightning address <span className="text-slate-600">(optional)</span>
+            </label>
+            <input
+              id="reg-lud16"
+              type="text"
+              value={lud16}
+              onChange={(e) => setLud16(e.target.value.trim())}
+              placeholder={`you@${resolvedDomain}`}
+              autoComplete="off"
+              className="w-full rounded-lg border border-slate-700 bg-slate-900 px-4 py-3 text-sm text-white placeholder-slate-600 focus:border-bitcoin-500 focus:outline-none focus:ring-1 focus:ring-bitcoin-500 transition-colors"
+            />
+            <p className="mt-1.5 text-xs text-slate-500">Associate a Lightning address for payments.</p>
+          </div>
 
-      <SecondaryButton onClick={onBack}>Back</SecondaryButton>
+          {error && <InlineError error={error} />}
+
+          {/* Decision 7 on the manual write: one ModeGate, live verb, required
+              confirm checkbox. `busy` also blocks submit until a name is
+              available-checked, which is the original disabled condition. */}
+          <ModeGate
+            mode={manualMode}
+            pillLabel={pillLabelFor(manualMode, MANUAL_REGISTER_LIVE_AUTHORIZED)}
+            writingVerb={WRITING_VERBS.register}
+            confirmed={confirmed}
+            onConfirmedChange={setConfirmed}
+            liveAuthorized={MANUAL_REGISTER_LIVE_AUTHORIZED}
+            busy={registering || !available || !username}
+            onSubmit={() => {
+              void handleRegister();
+            }}
+          />
+
+          <SecondaryButton onClick={onBack}>Back</SecondaryButton>
+        </>
+      )}
+
+      {claimPath === 'bot_mother' && (
+        <>
+          <BotMotherBirthSequence
+            intent={{ group: false, agents: false }}
+            mode={birthMode}
+            onModeChange={setBirthMode}
+            planInput={{
+              intent: { group: false, agents: false },
+              name: { username, domain: resolvedDomain, ...(lud16 ? { lud16 } : {}) },
+            }}
+            send={sendBirthCall}
+          />
+          <MultisigOptIn delegatedTapUntil={delegatedTapUntil} />
+          {error && <InlineError error={error} />}
+          <SecondaryButton onClick={onBack}>Back</SecondaryButton>
+        </>
+      )}
     </div>
   );
 }

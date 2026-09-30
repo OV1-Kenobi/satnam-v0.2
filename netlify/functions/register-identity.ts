@@ -221,6 +221,146 @@ async function recordRateLimitEvent(
 }
 
 // ============================================================================
+// Per-pubkey rate limiting for the additive bot authority actions
+// (WP-CLAIM-FOUNDRY-BUILD, plan 29-plan-claim-foundry-ui)
+// ============================================================================
+
+// SECURITY — plan-level verdict Condition 1 / finding SEC-CF-PLAN-01.
+// checkPubkeyRateLimit above reads and records endpoint='register-identity', so
+// had the new authority actions simply called it (or only recordRateLimitEvent)
+// they would have been limited by the IP and shared limits alone AND would have
+// consumed the caller's own NIP-05 registration budget. The three bot actions
+// therefore keep their OWN per-pubkey counter row, under a distinct endpoint,
+// while sharing the same threshold constants: the same limit, no new tier, and
+// no interference with register/update/rotate in either direction.
+const BOT_ACTION_ENDPOINT = 'register-identity:bot';
+
+async function checkBotActionRateLimit(
+  supabase: SupabaseClient<any>,
+  pubkey: string
+): Promise<boolean> {
+  const windowStart = new Date(Date.now() - RATE_LIMIT_WINDOW_MS).toISOString();
+  const { data, error } = await supabase
+    .from('rate_limits')
+    .select('request_count')
+    .eq('identifier', pubkey)
+    .eq('endpoint', BOT_ACTION_ENDPOINT)
+    .gte('window_start', windowStart);
+
+  if (error) {
+    // Fail closed, matching the preserved per-pubkey limit's posture.
+    console.error('[register-identity] bot action rate limit check error (failing closed):', error.message);
+    return false;
+  }
+
+  const total = (data ?? []).reduce(
+    (sum, row) => sum + ((row as { request_count?: number }).request_count ?? 0),
+    0
+  );
+  return total < RATE_LIMIT_MAX_PER_PUBKEY;
+}
+
+async function recordBotActionRateLimitEvent(
+  supabase: SupabaseClient<any>,
+  pubkey: string
+): Promise<void> {
+  const windowStart = new Date();
+  windowStart.setMinutes(0, 0, 0);
+  const iso = windowStart.toISOString();
+
+  const { data: existing } = await supabase
+    .from('rate_limits')
+    .select('request_count')
+    .eq('identifier', pubkey)
+    .eq('endpoint', BOT_ACTION_ENDPOINT)
+    .eq('window_start', iso)
+    .maybeSingle();
+
+  if (existing) {
+    await supabase
+      .from('rate_limits')
+      .update({ request_count: ((existing as { request_count?: number }).request_count ?? 0) + 1 })
+      .eq('identifier', pubkey)
+      .eq('endpoint', BOT_ACTION_ENDPOINT)
+      .eq('window_start', iso);
+  } else {
+    await supabase.from('rate_limits').insert({
+      identifier: pubkey,
+      endpoint: BOT_ACTION_ENDPOINT,
+      window_start: iso,
+      request_count: 1,
+    });
+  }
+}
+
+// ----------------------------------------------------------------------------
+// Request-shape helpers for the three additive branches
+// ----------------------------------------------------------------------------
+
+const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/;
+const HEX64_REGEX = /^[0-9a-f]{64}$/;
+const BOT_CUSTODY_MODES = new Set(['remote_signer', 'local_signer', 'nip07']);
+const BOT_ROLES = new Set(['adult', 'offspring']);
+const SCHEMA_ROLES = new Set(['guardian', 'steward', 'adult', 'offspring']);
+
+/**
+ * The same expiry rule and messages as the agent_deploy block
+ * (register-identity.ts:494-515), applied as a helper so the new branches reuse
+ * one definition rather than drifting. agent_deploy itself is deliberately NOT
+ * modified (plan §10 item 29: preserved branches unaltered).
+ */
+function validateDelegationExpiry(rawExpiry: unknown): { error?: string; iso?: string } {
+  if (rawExpiry === undefined || rawExpiry === null) return {};
+  if (typeof rawExpiry !== 'string') {
+    return { error: 'expires_at must be an ISO 8601 timestamp string' };
+  }
+  const parsedMs = Date.parse(rawExpiry);
+  if (Number.isNaN(parsedMs)) return { error: 'expires_at is not a valid date' };
+  const nowMs = Date.now();
+  if (parsedMs <= nowMs) return { error: 'expires_at must be in the future' };
+  const TEN_YEARS_MS = 10 * 365 * 24 * 60 * 60 * 1000;
+  if (parsedMs - nowMs > TEN_YEARS_MS) {
+    return { error: 'expires_at may not exceed 10 years from now' };
+  }
+  return { iso: new Date(parsedMs).toISOString() };
+}
+
+type AuthorityOutcome = { ok: true } | { ok: false; statusCode: number; message: string };
+
+/**
+ * Caller must be an ACTIVE guardian or steward of the exact group — the same
+ * query shape agent_deploy uses (register-identity.ts:524-541), including the
+ * `status: 'active'` filter, so an invited row cannot authorize a bot write.
+ */
+async function requireActiveGuardianOrSteward(
+  supabase: SupabaseClient<any>,
+  groupId: string,
+  pubkey: string
+): Promise<AuthorityOutcome> {
+  const { data: membership, error: memErr } = await supabase
+    .from('group_members')
+    .select('role')
+    .eq('group_id', groupId)
+    .eq('member_pubkey', pubkey)
+    .in('role', ['guardian', 'steward'])
+    .eq('status', 'active')
+    .maybeSingle();
+
+  if (memErr) {
+    console.error('[register-identity] DB error (bot authority check):', memErr.message);
+    return { ok: false, statusCode: 500, message: 'Internal server error' };
+  }
+  if (!membership) {
+    return {
+      ok: false,
+      statusCode: 403,
+      message: 'Only guardians/stewards may write bot authority into a group',
+    };
+  }
+  return { ok: true };
+}
+
+// ============================================================================
 // Username validation
 // ============================================================================
 
@@ -341,7 +481,8 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
   }
 
   const action = (body.action || 'register').toLowerCase();
-  if (!['register', 'update', 'rotate', 'group_create', 'member_consent', 'agent_deploy'].includes(action)) {
+  if (!['register', 'update', 'rotate', 'group_create', 'member_consent', 'agent_deploy',
+       'bot_bind', 'bot_delegate', 'bot_approval_policy'].includes(action)) {
     return errorResponse(400, `Unsupported action: ${action}`, requestOrigin);
   }
 
@@ -615,6 +756,347 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
       body: JSON.stringify({ success: true, agent_profile_id: profileId, group_id: groupId }),
     };
   }
+
+  // ── Action routing: CR-Claim/Foundry — bot identity binding (010) ──
+  // Additive to the six preserved actions: nothing above this line changes and
+  // nothing in the shared preamble is altered. Authority is scoped by group_id
+  // and requires an ACTIVE guardian/steward of that exact group.
+  if (action === 'bot_bind') {
+    // SECURITY — plan-level verdict Condition 1 (finding SEC-CF-PLAN-01): the
+    // authority-writing actions carry their OWN per-pubkey limit, so they are
+    // not limited by the IP/shared tiers alone, and they do not consume the
+    // caller's NIP-05 registration budget (endpoint='register-identity:bot').
+    if (!(await checkBotActionRateLimit(supabase, pubkey))) {
+      return errorResponse(429, 'Rate limit exceeded: max 10 bot actions per hour per identity.', requestOrigin);
+    }
+
+    const bb = body as {
+      group_id?: string;
+      bot_pubkey?: string;
+      custody_mode?: string;
+      role?: string;
+      parent_binding_id?: string;
+      nprofile?: string;
+      relay_hints?: string[];
+    };
+
+    if (!bb.group_id || !UUID_REGEX.test(bb.group_id)) {
+      return errorResponse(400, 'group_id must be a valid uuid', requestOrigin);
+    }
+    if (!bb.bot_pubkey || !HEX64_REGEX.test(bb.bot_pubkey)) {
+      return errorResponse(400, 'bot_pubkey must be 64 hex chars', requestOrigin);
+    }
+    if (!bb.custody_mode || !BOT_CUSTODY_MODES.has(bb.custody_mode)) {
+      return errorResponse(400, 'custody_mode must be one of remote_signer/local_signer/nip07', requestOrigin);
+    }
+    if (!bb.role || !BOT_ROLES.has(bb.role)) {
+      // guardian/steward are HUMAN custody roles; a bot identity is never bound
+      // to one in this flow.
+      return errorResponse(400, 'role must be adult or offspring', requestOrigin);
+    }
+    if (bb.nprofile && /nsec1/i.test(bb.nprofile)) {
+      return errorResponse(400, 'nprofile must not contain an nsec1 key', requestOrigin);
+    }
+    if (bb.relay_hints !== undefined) {
+      if (!Array.isArray(bb.relay_hints) || !bb.relay_hints.every((h) => typeof h === 'string' && /^wss:\/\/[^\s]+$/i.test(h))) {
+        return errorResponse(400, 'relay_hints must all be wss:// urls', requestOrigin);
+      }
+    }
+
+    const bindAuthority = await requireActiveGuardianOrSteward(supabase, bb.group_id, pubkey);
+    if (!bindAuthority.ok) {
+      return errorResponse(bindAuthority.statusCode, bindAuthority.message, requestOrigin);
+    }
+
+    // Lineage is SERVER-COMPUTED. An adult is a root binding (depth 0, no
+    // parent). An offspring needs a parent in the SAME group, and a parent that
+    // is not itself an offspring. Any client-supplied depth is ignored.
+    let birthDepth = 0;
+    let parentBindingId: string | null = null;
+    if (bb.role === 'offspring') {
+      if (!bb.parent_binding_id || !UUID_REGEX.test(bb.parent_binding_id)) {
+        return errorResponse(400, 'offspring requires a parent_binding_id uuid', requestOrigin);
+      }
+      const { data: parentBinding, error: parentErr } = await supabase
+        .from('nostr_identity_bindings')
+        .select('id, role, birth_depth')
+        .eq('id', bb.parent_binding_id)
+        .eq('group_id', bb.group_id)
+        .maybeSingle();
+      if (parentErr) {
+        console.error('[register-identity] DB error (parent binding lookup):', parentErr.message);
+        return errorResponse(500, 'Internal server error', requestOrigin);
+      }
+      if (!parentBinding) {
+        return errorResponse(400, 'parent_binding_id does not exist in this group', requestOrigin);
+      }
+      if ((parentBinding as { role?: string }).role === 'offspring') {
+        return errorResponse(400, 'an offspring binding cannot create another offspring', requestOrigin);
+      }
+      birthDepth = Number((parentBinding as { birth_depth?: number }).birth_depth ?? 0) + 1;
+      parentBindingId = bb.parent_binding_id;
+    } else if (bb.parent_binding_id) {
+      return errorResponse(400, 'an adult binding must not carry a parent_binding_id', requestOrigin);
+    }
+
+    const { data: binding, error: bindErr } = await supabase
+      .from('nostr_identity_bindings')
+      .insert({
+        pubkey: bb.bot_pubkey,
+        custody_mode: bb.custody_mode,
+        status: 'active',
+        group_id: bb.group_id,
+        role: bb.role,
+        parent_binding_id: parentBindingId,
+        birth_depth: birthDepth,
+        ...(bb.nprofile ? { nprofile: bb.nprofile } : {}),
+        ...(bb.relay_hints && bb.relay_hints.length > 0 ? { relay_hints: bb.relay_hints } : {}),
+      })
+      .select('id')
+      .single();
+
+    if (bindErr || !binding) {
+      if (bindErr?.code === '23505') {
+        return errorResponse(409, 'This pubkey is already bound in this group', requestOrigin);
+      }
+      console.error('[register-identity] DB error (binding insert):', bindErr?.message);
+      return errorResponse(500, 'Internal server error', requestOrigin);
+    }
+    const bindingId = (binding as { id: string }).id;
+
+    // The role grant mirrors the binding role. This writes NO group_members row,
+    // so bot authority never creates a membership (plan §7.5).
+    const { error: grantErr } = await supabase.from('role_grants').insert({
+      group_id: bb.group_id,
+      subject_pubkey: bb.bot_pubkey,
+      role: bb.role,
+      granted_by_pubkey: pubkey,
+      status: 'active',
+    });
+    if (grantErr) {
+      console.error('[register-identity] DB error (role grant insert):', grantErr.message);
+      return errorResponse(500, 'Internal server error', requestOrigin);
+    }
+
+    await recordBotActionRateLimitEvent(supabase, pubkey);
+    return {
+      statusCode: 201,
+      headers: { ...corsHeaders(requestOrigin), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      body: JSON.stringify({
+        success: true,
+        binding_id: bindingId,
+        group_id: bb.group_id,
+        role: bb.role,
+        birth_depth: birthDepth,
+        status: 'active',
+      }),
+    };
+  }
+
+  // ── Action routing: CR-Claim/Foundry — delegated authority (010) ──
+  if (action === 'bot_delegate') {
+    if (!(await checkBotActionRateLimit(supabase, pubkey))) {
+      return errorResponse(429, 'Rate limit exceeded: max 10 bot actions per hour per identity.', requestOrigin);
+    }
+
+    const db = body as {
+      group_id?: string;
+      delegatee_pubkey?: string;
+      allowed_kinds?: unknown;
+      expires_at?: unknown;
+      relay_url?: unknown;
+      delegation_token?: unknown;
+    };
+
+    if (!db.group_id || !UUID_REGEX.test(db.group_id)) {
+      return errorResponse(400, 'group_id must be a valid uuid', requestOrigin);
+    }
+    if (!db.delegatee_pubkey || !HEX64_REGEX.test(db.delegatee_pubkey)) {
+      return errorResponse(400, 'delegatee_pubkey must be 64 hex chars', requestOrigin);
+    }
+
+    // SECURITY — plan-level verdict Condition 2 (finding SEC-CF-PLAN-02): a
+    // client-supplied delegation token is REFUSED and never stored. Nothing in
+    // this package validates a token, and `delegated_authority.delegation_token`
+    // is a column a future Hermes/satnamd signer path will read as delegation
+    // proof. Fail closed: refuse, and persist NULL below in every case.
+    if (
+      db.delegation_token !== undefined &&
+      db.delegation_token !== null &&
+      db.delegation_token !== ''
+    ) {
+      return errorResponse(
+        400,
+        'delegation_token is refused: this package does not validate delegation tokens, ' +
+          'so it will not store one. Token minting and validation are a server-side path.',
+        requestOrigin,
+      );
+    }
+
+    // Allowed kinds: non-empty array of non-negative integers — the same rule the
+    // 010 non-empty check enforces, with a message a person can act on.
+    if (!Array.isArray(db.allowed_kinds) || db.allowed_kinds.length === 0) {
+      return errorResponse(400, 'allowed_kinds must be a non-empty array of event kinds', requestOrigin);
+    }
+    for (const kind of db.allowed_kinds) {
+      if (typeof kind !== 'number' || !Number.isInteger(kind) || kind < 0) {
+        return errorResponse(400, 'allowed_kinds must contain non-negative integers only', requestOrigin);
+      }
+    }
+
+    // expires_at is written before any other authority: the 010 column is NOT
+    // NULL, so a delegation without an expiry is refused rather than silently
+    // defaulted server-side (the client applies the documented one-year default).
+    if (db.expires_at === undefined || db.expires_at === null) {
+      return errorResponse(400, 'expires_at is required for a delegation', requestOrigin);
+    }
+    // Reuses the SAME rule and messages as the preserved agent_deploy block
+    // (register-identity.ts:632-656) rather than a second copy that could drift.
+    const delegationExpiry = validateDelegationExpiry(db.expires_at);
+    if (delegationExpiry.error) {
+      return errorResponse(400, delegationExpiry.error, requestOrigin);
+    }
+    const expiresAt = delegationExpiry.iso as string;
+
+    if (db.relay_url !== undefined && db.relay_url !== null) {
+      if (typeof db.relay_url !== 'string' || !/^wss:\/\/[^\s]+$/i.test(db.relay_url)) {
+        return errorResponse(400, 'relay_url must be a wss:// url', requestOrigin);
+      }
+    }
+
+    const delegateAuthority = await requireActiveGuardianOrSteward(supabase, db.group_id, pubkey);
+    if (!delegateAuthority.ok) {
+      return errorResponse(delegateAuthority.statusCode, delegateAuthority.message, requestOrigin);
+    }
+
+    // A delegation is only meaningful to an identity already bound in the group.
+    const { data: delegateeBinding, error: delegateeErr } = await supabase
+      .from('nostr_identity_bindings')
+      .select('id')
+      .eq('pubkey', db.delegatee_pubkey)
+      .eq('group_id', db.group_id)
+      .maybeSingle();
+    if (delegateeErr) {
+      console.error('[register-identity] DB error (delegatee binding lookup):', delegateeErr.message);
+      return errorResponse(500, 'Internal server error', requestOrigin);
+    }
+    if (!delegateeBinding) {
+      return errorResponse(400, 'delegatee has no binding in this group', requestOrigin);
+    }
+
+    const { data: delegation, error: delegationErr } = await supabase
+      .from('delegated_authority')
+      .insert({
+        delegator_pubkey: pubkey,
+        delegatee_pubkey: db.delegatee_pubkey,
+        // Condition 2: always NULL. Never a client-supplied string.
+        delegation_token: null,
+        allowed_kinds: db.allowed_kinds,
+        group_id: db.group_id,
+        status: 'active',
+        expires_at: expiresAt,
+        ...(typeof db.relay_url === 'string' ? { relay_url: db.relay_url } : {}),
+      })
+      .select('id')
+      .single();
+    if (delegationErr || !delegation) {
+      console.error('[register-identity] DB error (delegation insert):', delegationErr?.message);
+      return errorResponse(500, 'Internal server error', requestOrigin);
+    }
+
+    await recordBotActionRateLimitEvent(supabase, pubkey);
+    return {
+      statusCode: 201,
+      headers: { ...corsHeaders(requestOrigin), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      body: JSON.stringify({
+        success: true,
+        delegation_id: (delegation as { id: string }).id,
+        group_id: db.group_id,
+        expires_at: expiresAt,
+      }),
+    };
+  }
+
+  // ── Action routing: CR-Claim/Foundry — approval policy (010) ──
+  if (action === 'bot_approval_policy') {
+    if (!(await checkBotActionRateLimit(supabase, pubkey))) {
+      return errorResponse(429, 'Rate limit exceeded: max 10 bot actions per hour per identity.', requestOrigin);
+    }
+
+    const pb = body as {
+      group_id?: string;
+      action_kind?: unknown;
+      required_role?: unknown;
+      threshold?: unknown;
+      approver_pubkeys?: unknown;
+    };
+
+    if (!pb.group_id || !UUID_REGEX.test(pb.group_id)) {
+      return errorResponse(400, 'group_id must be a valid uuid', requestOrigin);
+    }
+    const actionKind = typeof pb.action_kind === 'string' ? pb.action_kind.trim() : '';
+    if (actionKind.length === 0) {
+      return errorResponse(400, 'action_kind is required', requestOrigin);
+    }
+    if (typeof pb.required_role !== 'string' || !SCHEMA_ROLES.has(pb.required_role)) {
+      return errorResponse(400, 'required_role must be guardian/steward/adult/offspring', requestOrigin);
+    }
+    if (typeof pb.threshold !== 'number' || !Number.isInteger(pb.threshold) || pb.threshold < 1) {
+      return errorResponse(400, 'threshold must be an integer of at least 1', requestOrigin);
+    }
+
+    const approvers = pb.approver_pubkeys === undefined ? [] : pb.approver_pubkeys;
+    if (!Array.isArray(approvers)) {
+      return errorResponse(400, 'approver_pubkeys must be an array of 64-hex pubkeys', requestOrigin);
+    }
+    for (const approver of approvers) {
+      if (typeof approver !== 'string' || !HEX64_REGEX.test(approver)) {
+        return errorResponse(400, 'approver_pubkeys must all be 64 hex chars', requestOrigin);
+      }
+    }
+    if (approvers.length > 0 && pb.threshold > approvers.length) {
+      return errorResponse(400, 'threshold may not exceed the number of approvers', requestOrigin);
+    }
+
+    const policyAuthority = await requireActiveGuardianOrSteward(supabase, pb.group_id, pubkey);
+    if (!policyAuthority.ok) {
+      return errorResponse(policyAuthority.statusCode, policyAuthority.message, requestOrigin);
+    }
+
+    const { data: policy, error: policyErr } = await supabase
+      .from('approval_policies')
+      .insert({
+        group_id: pb.group_id,
+        action_kind: actionKind,
+        required_role: pb.required_role,
+        threshold: pb.threshold,
+        approver_pubkeys: approvers,
+        status: 'active',
+      })
+      .select('id')
+      .single();
+    if (policyErr || !policy) {
+      // 010 permits exactly one ACTIVE policy per (group_id, action_kind) via
+      // idx_apol_active_unique, so a duplicate is a caller-visible conflict.
+      if (policyErr?.code === '23505') {
+        return errorResponse(409, 'An active policy already exists for that action kind', requestOrigin);
+      }
+      console.error('[register-identity] DB error (approval policy insert):', policyErr?.message);
+      return errorResponse(500, 'Internal server error', requestOrigin);
+    }
+
+    await recordBotActionRateLimitEvent(supabase, pubkey);
+    return {
+      statusCode: 201,
+      headers: { ...corsHeaders(requestOrigin), 'Content-Type': 'application/json', 'Cache-Control': 'no-store' },
+      body: JSON.stringify({ success: true, policy_id: (policy as { id: string }).id }),
+    };
+  }
+
+  // NOTE (plan §7.4, §11 step B1.5): no branch in this function writes or reads
+  // the 011 append-only sign-event audit table. That table's writer is the
+  // satnamd sign-event decision path (service_role, server-side), and it is
+  // revoked from anon and authenticated.
 
   const username = (body.username || '').trim().toLowerCase();
   const lud16 = body.lud16?.trim();

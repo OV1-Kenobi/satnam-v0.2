@@ -37,6 +37,7 @@ import { OfflineBanner } from './components/errors/OfflineBanner';
 const HomePage           = lazy(() => import('./pages/HomePage'));
 const AuthPage           = lazy(() => import('./pages/AuthPage'));
 const FoundryLandingPage = lazy(() => import('./pages/FoundryLandingPage'));
+const FoundryBuildPage    = lazy(() => import('./pages/FoundryBuildPage'));
 const GroupsPage         = lazy(() => import('./pages/GroupsPage'));
 const WalletPage         = lazy(() => import('./pages/WalletPage'));
 const AgentsPage         = lazy(() => import('./pages/AgentsPage'));
@@ -109,6 +110,8 @@ function AppRouter() {
             <Route path="/marketplace" element={<MarketplacePage />} />
             <Route path="/messages"    element={<MessagesPage />} />
             <Route path="/settings/vault" element={<SettingsVaultPage />} />
+            {/* CR-Claim/Foundry: the Foundry build surface — needs the unlocked vault */}
+            <Route path="/foundry/build" element={<FoundryBuildPage />} />
           </Route>
 
           {/* ── 404 ───────────────────────────────────────────────────── */}
