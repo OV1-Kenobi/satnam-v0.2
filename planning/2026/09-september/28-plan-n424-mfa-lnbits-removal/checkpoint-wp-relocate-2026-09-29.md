@@ -16,8 +16,8 @@ childPids: []
 | 2 | Copy source folder -> destination (robocopy /E /COPY:DAT) | DONE — exit 3 (copied + extras present) |
 | 3 | Verify copy: count + FULL SHA-256 comparison, all 216 files | DONE — PASSED, 0 mismatches, 0 source drift |
 | 4 | Remove source folder from Company OS tree; record removal | DONE — 216 files / 2,550,403 bytes removed |
-| 5 | Commit relocated artifacts on satnam master; record SHA | PENDING |
-| 6 | Count moved .md files containing old Company OS path; record follow-up (no mass edit) | PENDING |
+| 5 | Commit relocated artifacts on satnam master; record SHA | DONE — `d440cd414b42350659100e800f54d12acd17f53f` (master, NOT pushed) |
+| 6 | Count moved .md files containing old Company OS path; record follow-up (no mass edit) | DONE — 109 files / 224 occurrences |
 | 7 | Disposition of the emptied Company OS location | PENDING |
 | 8 | OP2: .bak backups in BOTH trees before editing orchestrator.md | PENDING |
 | 9 | OP2: correct offending line, Company OS copy + runtime mirror | PENDING |
