@@ -1337,7 +1337,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
   // ── Check username_reservations (active reservation for another pubkey) ──
   const { data: reservation, error: resCheckErr } = await supabase
     .from('username_reservations')
-    .select('pubkey, expires_at')
+    .select('reserved_by_pubkey, expires_at')
     .eq('username', username)
     .gt('expires_at', new Date().toISOString())
     .maybeSingle();
@@ -1347,7 +1347,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
     return errorResponse(500, 'Internal server error', requestOrigin);
   }
 
-  if (reservation && reservation.pubkey !== pubkey) {
+  if (reservation && reservation.reserved_by_pubkey !== pubkey) {
     return errorResponse(409, 'Username temporarily reserved by another user', requestOrigin);
   }
 
