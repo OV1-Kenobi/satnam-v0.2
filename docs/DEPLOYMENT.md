@@ -4,7 +4,7 @@
 
 Satnam v2 is a Nostr-native PWA deployed on Netlify. It uses:
 - **Netlify** — static hosting, serverless functions (≤8), CSP headers
-- **Supabase** — 4 tables for public data (NIP-05, Lightning, rate limits, reservations)
+- **Supabase** — the v0.2 schema set applied from `database/migrations/` (`001`–`014`; 22 tables): the NIP-05/Lightning directories, groups and agents, bot identity/delegation/approval, NFC and FROST mirrors, rate limiting, and the append-only `sign_event_audit`
 - **Pylon** — OpenAgents authenticated Nostr relay (`wss://pylon.openagents.com`)
 - **OPFS Vault** — client-side encrypted private key storage (no server-side key material)
 
@@ -52,17 +52,15 @@ npx netlify dev
 
 | Variable | Description | Default |
 |---|---|---|
-| `SUPABASE_ANON_KEY` | Anon key for client-side Supabase (if used) | — |
+| `SUPABASE_ANON_KEY` | Server-side anon-key fallback in Netlify functions (client-side uses `VITE_SUPABASE_ANON_KEY`); not sufficient to read the service-only tables after migration `013` | — |
 | `COORDINATION_RELAY_URL` | Primary relay for agent discovery | `wss://pylon.openagents.com` |
 | `VITE_PYLON_RELAY` | Pylon relay URL (client-side) | `wss://pylon.openagents.com` |
 | `VITE_SUPABASE_URL` | Supabase URL for client-side reads | Same as `SUPABASE_URL` |
 | `VITE_NIP05_DOMAIN` | NIP-05 domain (client-side) | `satnam.pub` |
-| `VITE_FX_ENABLED` | Enable FX rate features | `false` |
-| `VITE_BIFROST_ENABLED` | Enable FROST/bifrost signing | `false` |
-| `VITE_NFC_ENABLED` | Enable NFC card verification | `true` |
-| `VITE_CASHU_ENABLED` | Enable Cashu eCash features | `false` |
-| `VITE_NIP90_ENABLED` | Enable NIP-90 DVM marketplace | `false` |
-| `VITE_PROBE_ENABLED` | Enable Probe session monitoring | `false` |
+| `VITE_ENABLE_NFC` | Enable NFC NTAG424 client-side verification | `false` |
+| `VITE_ENABLE_CASHU` | Enable Cashu eCash features | `false` |
+| `VITE_ENABLE_NIP90` | Enable NIP-90 DVM marketplace | `false` |
+| `VITE_ENABLE_FROST` | Enable FROST group keys (`@frostr/bifrost`) | `false` |
 ### Security Note
 
 `SUPABASE_SERVICE_ROLE_KEY` bypasses Supabase RLS. It is only used in Netlify functions (server-side). Never set it in `VITE_*` variables or expose it to the client bundle.
@@ -76,104 +74,39 @@ npx netlify dev
 1. Go to [app.supabase.com](https://app.supabase.com) → New Project
 2. Note the project URL and service role key
 
-### 3.2 Run the Schema Migration
+### 3.2 Apply the Schema Migrations
 
-Apply this SQL in the Supabase SQL editor:
+The v0.2 schema is the committed migration set in `database/migrations/` — files `001_v2_schema.sql` through `014_sign_event_audit_append_only.sql`. There is **no automatic migration application**: the only CI workflow (`.github/workflows/ci.yml`) runs the security invariants, the TypeScript typecheck, the Vitest tests, and the production build; it applies no SQL. `package.json` carries no migration or database script, and there is no `supabase/` migrations directory. The migrations are applied **manually by the project owner (founder-only)**, in the Supabase SQL editor or a linked `psql` session, **one file at a time in numeric order**:
 
-```sql
--- ============================================================
--- Satnam v2 Schema — 4 retained tables
--- No key material. No auth tokens. No session state. (S1)
--- ============================================================
-
--- NIP-05 name → pubkey mapping
-CREATE TABLE IF NOT EXISTS public.nip05_identifiers (
-  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  username      text NOT NULL,
-  pubkey        text NOT NULL,
-  domain        text NOT NULL DEFAULT 'satnam.pub',
-  is_active     boolean NOT NULL DEFAULT true,
-  created_at    timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (username, pubkey),
-  UNIQUE (username)
-);
-
--- Lightning address routing
-CREATE TABLE IF NOT EXISTS public.lightning_addresses (
-  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  pubkey        text NOT NULL UNIQUE,
-  lud16         text NOT NULL,
-  username      text,
-  domain        text NOT NULL DEFAULT 'satnam.pub',
-  created_at    timestamptz NOT NULL DEFAULT now()
-);
-
--- Per-IP and per-pubkey rate limiting
-CREATE TABLE IF NOT EXISTS public.rate_limits (
-  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  pubkey        text,
-  ip_address    text,
-  action        text NOT NULL,
-  created_at    timestamptz NOT NULL DEFAULT now()
-);
-
--- Short-lived registration reservations
-CREATE TABLE IF NOT EXISTS public.username_reservations (
-  id            uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  username      text NOT NULL,
-  pubkey        text NOT NULL,
-  expires_at    timestamptz NOT NULL,
-  created_at    timestamptz NOT NULL DEFAULT now(),
-  UNIQUE (username)
-);
-
--- NIP-CA Issuer Registry
-CREATE TABLE IF NOT EXISTS public.issuer_registry (
-  id               uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  pubkey           text NOT NULL UNIQUE,
-  name             text NOT NULL,
-  about            text,
-  capabilities     text[] NOT NULL DEFAULT '{}',
-  credential_types text[] NOT NULL DEFAULT '{}',
-  metadata         jsonb DEFAULT '{}',
-  is_active        boolean NOT NULL DEFAULT true,
-  created_at       timestamptz NOT NULL DEFAULT now(),
-  updated_at       timestamptz NOT NULL DEFAULT now()
-);
-
--- ── Indexes ──
-CREATE INDEX IF NOT EXISTS idx_nip05_username ON public.nip05_identifiers(username);
-CREATE INDEX IF NOT EXISTS idx_nip05_pubkey ON public.nip05_identifiers(pubkey);
-CREATE INDEX IF NOT EXISTS idx_lightning_pubkey ON public.lightning_addresses(pubkey);
-CREATE INDEX IF NOT EXISTS idx_rate_limits_pubkey ON public.rate_limits(pubkey, action, created_at);
-CREATE INDEX IF NOT EXISTS idx_rate_limits_ip ON public.rate_limits(ip_address, action, created_at);
-CREATE INDEX IF NOT EXISTS idx_reservations_username ON public.username_reservations(username, expires_at);
-CREATE INDEX IF NOT EXISTS idx_issuer_pubkey ON public.issuer_registry(pubkey);
-
--- ── Row Level Security ──
--- Tables are readable publicly (NIP-05, Lightning, Issuer are public data)
--- Service role key bypasses RLS for function writes
-
-ALTER TABLE public.nip05_identifiers ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Public read" ON public.nip05_identifiers FOR SELECT USING (true);
-
-ALTER TABLE public.lightning_addresses ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Public read" ON public.lightning_addresses FOR SELECT USING (true);
-
-ALTER TABLE public.issuer_registry ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "Public read" ON public.issuer_registry FOR SELECT USING (true);
-
--- rate_limits and username_reservations: no public read (operational tables)
-ALTER TABLE public.rate_limits ENABLE ROW LEVEL SECURITY;
-ALTER TABLE public.username_reservations ENABLE ROW LEVEL SECURITY;
-
--- ── Cleanup job: purge expired rate limit entries and reservations ──
--- Run via Supabase pg_cron (enable pg_cron extension first)
--- SELECT cron.schedule('purge-rate-limits', '0 * * * *',
---   'DELETE FROM public.rate_limits WHERE created_at < NOW() - INTERVAL ''2 hours''');
--- SELECT cron.schedule('purge-reservations', '*/5 * * * *',
---   'DELETE FROM public.username_reservations WHERE expires_at < NOW()');
+```text
+001 -> 002 -> 003 -> 004 -> 005 -> 006 -> 007 -> 008 -> 009 -> 010 -> 011 -> 012 -> 013 -> 014
 ```
+
+Keep an applied-state record (file name, time applied, result) as you go. The corpus is **not idempotent**: a re-run of `001`, `002`, `008`, `009`, `010`, or `011` fails on its unguarded `ADD CONSTRAINT` / `CREATE POLICY` / `CREATE TRIGGER`, so if a file fails part-way, fix the cause and re-run **only that file**. Each file wraps its statements in its own `BEGIN; … COMMIT;`.
+
+Migrations `008`, `009`, `010`, and `011` carry `DRAFT FOR REVIEW ONLY — DO NOT APPLY` banners. They are part of this greenfield set, but the founder must lift those gates explicitly and in writing before applying them.
+
+The migrations create **22 tables** in the `public` schema:
+
+- **Unified NIP-05 / Lightning directory** — `nip05_identifiers`, `lightning_addresses` (`001`; categorised in `002`/`004` by subdomain prefix `my`/`our`/`agent` plus a whitelisted root domain).
+
+- **Operational** — `rate_limits` (`001`), `username_reservations` (`001`), `nip98_seen_events` (`005`, NIP-98 replay dedupe), `rate_limit_counters` (`007`, shared cross-instance rate limiter).
+
+- **Groups and agents** — `groups`, `group_members`, `group_invitations`, `agent_profiles`, `agent_spend_policies`, `agent_delegation_constraints` (`002`; `006` adds `group_members.status`).
+
+- **Issuer registry** — `issuer_registry` (`002`; reshaped by `012` to the columns the shipped `netlify/functions/issuer-registry.ts` reads and writes).
+
+- **NFC / FROST mirrors** — `nfc_issuer`, `nfc_cards`, `nfc_backups` (`008`), `frost_mfa_bindings` (`009`).
+
+- **Bot identity, delegation, and approval** — `nostr_identity_bindings`, `delegated_authority`, `role_grants`, `approval_policies` (`010`).
+
+- **Audit** — `sign_event_audit` (`011`).
+
+Helper functions defined by the migrations: `update_updated_at_column()` and `cleanup_expired_reservations()` (`001`), `increment_rate_limit(...)` (`007`), `text_array_all_match(...)` (`010`), and `sign_event_audit_append_only()` (`014`).
+
+**Read posture (migration `013`).** `013_read_posture_service_only.sql` makes the formerly public-read tables **service-only**: it drops the eight surviving `FOR SELECT USING (true)` RLS policies and revokes table privileges from `anon` and `authenticated` on `nip05_identifiers`, `lightning_addresses`, `groups`, `group_members`, `agent_profiles`, `issuer_registry`, `nfc_issuer`, and `nfc_cards`. Every shipped Netlify function read uses the **service-role key**, so no shipped path needs a public read. Consequence to know: a non-production setup that supplies only the anon key would read zero rows from those tables.
+
+**Append-only audit (migration `014`).** `014_sign_event_audit_append_only.sql` installs a `BEFORE UPDATE OR DELETE` (row) trigger and a `BEFORE TRUNCATE` (statement) trigger on `sign_event_audit`; both raise `restrict_violation`. The audit trail is therefore append-only at the database level, including for the service role.
 
 ### 3.3 Verify Schema
 
@@ -350,7 +283,7 @@ Netlify functions have a 10-second default timeout. The `simpleproof-anchor` and
 
 ### Supabase Rate Limits
 
-The free tier has row-level limits. If `rate_limits` table grows large, configure the pg_cron cleanup job from Section 3.2.
+The free tier has row-level limits. The shared rate-limiter (`rate_limit_counters`, migration `007`) and the NIP-98 replay store (`nip98_seen_events`, migration `005`) are TTL-cleaned by the application helpers in `netlify/functions/_lib/`, and `username_reservations` (`001`) has the `cleanup_expired_reservations()` function. The `rate_limits` table (`001`) has no scheduled cleanup in the migration set, so monitor table sizes in the Supabase dashboard.
 
 ### CSP Violations
 

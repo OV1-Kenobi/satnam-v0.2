@@ -23,7 +23,11 @@ import { createClient } from '@supabase/supabase-js';
 
 function getSupabase() {
   const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
-  // Read-only function: anon key is sufficient (SELECT on public tables).
+  // Read-only function. Since migration 013 the tables read below
+  // (nip05_identifiers, username_reservations) are service-only: their
+  // public-read policies were dropped and anon/authenticated privileges
+  // revoked, so the service-role key is required and the anon fallback can no
+  // longer read. (Comment corrected for the 013 read posture; key logic unchanged.)
   const key =
     process.env.SUPABASE_SERVICE_ROLE_KEY ||
     process.env.SUPABASE_ANON_KEY ||

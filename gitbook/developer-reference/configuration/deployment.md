@@ -1,6 +1,6 @@
 # Deployment Guide
 
-This guide covers deploying Satnam v2 to production on Netlify with Supabase for the 4-table backend and Pylon as the primary relay.
+This guide covers deploying Satnam v2 to production on Netlify with Supabase for the v0.2 backend schema (the migration set `001`–`014`) and Pylon as the primary relay.
 
 ---
 
@@ -36,66 +36,13 @@ npm run check:invariants
 
 ## Step 2: Supabase Setup
 
-Satnam uses exactly 4 Supabase tables. Run the following migration in your Supabase SQL editor:
+The v0.2 backend schema is the committed migration set in `database/migrations/` — files `001_v2_schema.sql` through `014_sign_event_audit_append_only.sql` (22 tables). There is **no automatic migration application**: no CI step and no `package.json` script applies SQL. Apply the files in your Supabase SQL editor or a linked `psql` session, one file at a time in numeric order (`001` through `014`), by the project owner.
 
-```sql
--- NIP-05 identifier resolution
-CREATE TABLE nip05_identifiers (
-  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  username    text UNIQUE NOT NULL CHECK (username ~ '^[a-z0-9_\-\.]{3,32}$'),
-  npub        text NOT NULL,              -- hex-encoded 32-byte pubkey
-  created_at  timestamptz NOT NULL DEFAULT now()
-);
+The deployment guide's schema section carries the full table inventory, the numeric-order and non-idempotency caveats, the `008`–`011` DO-NOT-APPLY banners, and the read-posture (`013`) and append-only (`014`) notes. Do not hand-write a schema: the migrations are the source of truth, and a hand-applied block that diverges from them is the known origin of code/schema mismatches.
 
--- Lightning address routing
-CREATE TABLE lightning_addresses (
-  id          uuid PRIMARY KEY DEFAULT gen_random_uuid(),
-  username    text UNIQUE NOT NULL,
-  npub        text NOT NULL,
-  lud16       text NOT NULL,             -- e.g. alice@satnam.pub
-  created_at  timestamptz NOT NULL DEFAULT now()
-);
+**Read posture:** the formerly public-read tables are service-only after migration `013` (public-read RLS policies dropped; `anon` and `authenticated` privileges revoked). Every shipped Netlify function read uses the service-role key.
 
--- Rate limiting (per-IP and per-pubkey)
-CREATE TABLE rate_limits (
-  key          text NOT NULL,
-  endpoint     text NOT NULL,
-  count        integer NOT NULL DEFAULT 1,
-  window_start bigint NOT NULL,          -- Unix timestamp (seconds)
-  PRIMARY KEY (key, endpoint)
-);
-
--- Short-lived registration reservations (prevent TOCTOU races)
-CREATE TABLE username_reservations (
-  username   text PRIMARY KEY,
-  npub       text NOT NULL,
-  expires_at timestamptz NOT NULL DEFAULT (now() + interval '5 minutes')
-);
-
--- Auto-expire reservations
-CREATE INDEX ON username_reservations (expires_at);
-```
-
-**Row Level Security:**
-```sql
--- nip05_identifiers is public read
-ALTER TABLE nip05_identifiers ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "public_read" ON nip05_identifiers FOR SELECT USING (true);
-CREATE POLICY "service_write" ON nip05_identifiers FOR INSERT
-  USING (auth.role() = 'service_role');
-
--- lightning_addresses is public read
-ALTER TABLE lightning_addresses ENABLE ROW LEVEL SECURITY;
-CREATE POLICY "public_read" ON lightning_addresses FOR SELECT USING (true);
-
--- rate_limits is service-only
-ALTER TABLE rate_limits ENABLE ROW LEVEL SECURITY;
-
--- username_reservations is service-only
-ALTER TABLE username_reservations ENABLE ROW LEVEL SECURITY;
-```
-
-Copy your Supabase project URL and anon key from the Supabase dashboard (Settings → API).
+Copy your Supabase project URL and keys from the Supabase dashboard (Settings → API): the service-role key (`SUPABASE_SERVICE_ROLE_KEY`, server-side, required by the functions after `013`) and the anon key (`VITE_SUPABASE_ANON_KEY`, client-side).
 
 ---
 
