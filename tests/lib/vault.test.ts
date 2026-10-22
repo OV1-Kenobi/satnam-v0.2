@@ -25,9 +25,12 @@
  * 16. DecryptionFailed on wrong passphrase
  * 17. Auto-lock after idle timeout
  * 18. IdentityNotFound on missing entries
+ * 19. OTS receipts — `ots` is in both hardcoded directory lists (D-4)
  */
 
 import { describe, it, expect, beforeEach, vi, afterEach } from 'vitest';
+import fs from 'node:fs';
+import path from 'node:path';
 import { Vault, VaultError, hashUrl } from '../../src/lib/vault/index.js';
 import type { Nip46PairingState, EncryptedLlmKeys, CashuProof } from '../../src/lib/vault/index.js';
 
@@ -589,5 +592,59 @@ describe('Vault', () => {
     const hash2 = hashUrl(url);
     expect(hash1).toBe(hash2);
     expect(hash1).toMatch(/^[0-9a-f]{64}$/);
+  });
+
+  // -------------------------------------------------------------------------
+  // 13. OTS receipts (D-4 — `ots` in both hardcoded directory lists)
+  // -------------------------------------------------------------------------
+
+  it('TC-23: initialize() creates the ots directory (first directory list)', async () => {
+    const vault = await createUnlockedVault();
+    expect(vault.isUnlocked()).toBe(true);
+
+    // initialize() writes one `.keep` sentinel per directory in its list. The
+    // `ots` sentinel is the observable proof that the list includes it.
+    const sentinels = Array.from(memStore.keys()).filter((k) => k.endsWith('/.keep'));
+    expect(sentinels).toContain('satnam/vault/ots/.keep');
+  });
+
+  it('TC-24: an OTS receipt survives export -> delete -> import (second directory list)', async () => {
+    const vault = await createUnlockedVault();
+    const eventId = 'ab'.repeat(32);
+    const receipt = {
+      version: '1.0',
+      ots: 'base64-encoded-proof',
+      blockHeight: 912345,
+      anchored: true,
+    };
+
+    await vault.storeOtsReceipt(eventId, receipt);
+    const storedKey = `satnam/vault/ots/${eventId}.json`;
+    expect(memStore.has(storedKey)).toBe(true);
+
+    // If `ots` were missing from exportEncryptedBackup's list, the entry would
+    // not be in the backup and the import below could not restore it.
+    const backup = await vault.exportEncryptedBackup();
+    expect(backup.length).toBeGreaterThan(32);
+
+    memStore.delete(storedKey);
+    expect(memStore.has(storedKey)).toBe(false);
+
+    await vault.importEncryptedBackup(backup);
+
+    expect(memStore.has(storedKey)).toBe(true);
+    await expect(vault.getOtsReceipt(eventId)).resolves.toEqual(receipt);
+  });
+
+  it('TC-25: both hardcoded vault directory lists include ots', () => {
+    const source = fs.readFileSync(path.join(process.cwd(), 'src/lib/vault/vault.ts'), 'utf8');
+    const lists = source
+      .split(/\r?\n/)
+      .filter((line) => line.includes('const dirs = ['));
+
+    expect(lists).toHaveLength(2);
+    for (const list of lists) {
+      expect(list).toContain("'ots'");
+    }
   });
 });

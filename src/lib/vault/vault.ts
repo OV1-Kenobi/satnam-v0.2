@@ -633,7 +633,7 @@ export class Vault implements VaultOps {
     const storage = await this.getStorage();
 
     // Create directory structure
-    const dirs = ['identities', 'frost', 'nwc', 'nfc', 'nip46', 'agents', 'cashu', 'sig4sats', 'settings'];
+    const dirs = ['identities', 'frost', 'nwc', 'nfc', 'nip46', 'agents', 'cashu', 'sig4sats', 'settings', 'ots'];
     for (const dir of dirs) {
       // Write a sentinel file so the directory is created
       const sentinelPath = `${this.config.vaultRoot}/${dir}/.keep`;
@@ -1044,7 +1044,7 @@ export class Vault implements VaultOps {
     // Collect all vault entries (already-encrypted blobs stored as hex)
     const entries: Record<string, string> = {};
 
-    const dirs = ['identities', 'frost', 'nwc', 'nfc', 'nip46', 'agents', 'cashu', 'sig4sats', 'settings'];
+    const dirs = ['identities', 'frost', 'nwc', 'nfc', 'nip46', 'agents', 'cashu', 'sig4sats', 'settings', 'ots'];
     for (const dir of dirs) {
       const files = await storage.list(`${this.config.vaultRoot}/${dir}`);
       for (const file of files) {
