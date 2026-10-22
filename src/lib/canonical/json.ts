@@ -69,9 +69,11 @@ export class CanonicalisationError extends Error {
  * `authority-credential`, `authority-commitment` and `card-authz` are declared
  * here because §8.2 publishes them as part of one contract and §11.2 places the
  * five tags in this file. Their payload member sets are built by their own work
- * packages (the credential verifier and the card authorisation gate); only the
- * two spawn domains are implemented in this slice, and {@link canonicalJson}
- * accepts only those two by type.
+ * packages: the credential work package implements `authority-credential`
+ * (§8.5, twenty-seven members) and `authority-commitment` (§3.2 as patched,
+ * twelve members); `card-authz` remains unimplemented because the card
+ * authorisation gate is a separate work package. {@link canonicalJson} accepts
+ * only the implemented domains by type.
  */
 export const DOMAIN_NAMES = Object.freeze([
   'spawn-row',
@@ -85,6 +87,17 @@ export type DomainName = (typeof DOMAIN_NAMES)[number];
 
 /** The domains whose closed member sets are implemented in this slice. */
 export type SpawnDomain = Extract<DomainName, 'spawn-row' | 'spawn-spec'>;
+
+/**
+ * The two authority domains, whose payload member sets the credential work
+ * package builds (§11.2 places all five tags here; §8.5 and §3.2 publish the
+ * member sets). `card-authz` remains unimplemented: it belongs to the card
+ * authorisation gate and is not part of this slice.
+ */
+export type AuthorityDomain = Extract<DomainName, 'authority-credential' | 'authority-commitment'>;
+
+/** Every domain that has an implemented payload schema. */
+export type HashedDomain = SpawnDomain | AuthorityDomain;
 
 /**
  * `domain_tag(name, version) = ascii("satnam:" + name + ":" + decimal(version)) || 0x00`
@@ -135,6 +148,36 @@ const ISO_UTC_MILLIS = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.
  * published one; it is not narrowed or widened to match the other.
  */
 const RELAY_URL = /^wss:\/\/[\x21-\x7E]{1,2048}$/;
+
+/**
+ * `^[0-9a-f]{128}$` — the `signatures` grammar of §8.3: a 64-byte BIP-340
+ * Schnorr signature as lowercase hex. Used by `issuer_signature` and
+ * `nip26_signature` (§8.5 rows 14 and 17).
+ */
+const HEX128_SHAPE = /^[0-9a-f]{128}$/;
+
+/**
+ * `^[A-Za-z0-9._:-]{1,128}$` — the `mandate refs` grammar of §8.3, for
+ * `value_mandate_ref` only: "a reference, never a value" (§8.5 row 27).
+ */
+const MANDATE_REF_SHAPE = /^[A-Za-z0-9._:-]{1,128}$/;
+
+/**
+ * `^[0-9a-f]{8,16}$` — the `card UIDs` grammar of §8.3, used by
+ * `seam_card_ref` (§8.5 row 21, "hex or null"). It is the only card-identifier
+ * grammar the design publishes, and a card reference is a card identity.
+ */
+const CARD_UID_SHAPE = /^[0-9a-f]{8,16}$/;
+
+/**
+ * A conservative character gate for `nip26_conditions` (§8.5 row 15, "string or
+ * null"). It admits exactly the characters a NIP-26 conditions string can be
+ * built from — the three-term vocabulary of §4.4.2 plus the `&` separator — and
+ * nothing else. The SEMANTIC rule (at least one `kind=` term, no term outside
+ * the three-member vocabulary) is enforced strictly by the credential parser
+ * (K4, `09` §9), because it is a credential rule rather than a shape rule.
+ */
+const CONDITIONS_SHAPE = /^[A-Za-z0-9_=&.<>:-]{1,2048}$/;
 
 /**
  * Rule 9 of §8.3, added by `13-design-patch-engineering-lead.md` §9
@@ -339,17 +382,148 @@ export interface SpawnSpecPayload {
 }
 
 // ---------------------------------------------------------------------------
+// 6b. The authority credential payload — twenty-seven members (design §8.5)
+// ---------------------------------------------------------------------------
+
+/**
+ * `credential`, exactly the twenty-seven members of §8.5, alphabetical.
+ *
+ * The set is closed in both directions: a missing member is a parse failure and
+ * an extra member is a parse failure (§8.3 rules 1 and 2). Three members are
+ * deliberately ABSENT and must not be added: `custody_mode` (a route, not
+ * authority), `parent_binding_id` (lineage is the spawn log's job) and any
+ * declared `assurance` field — assurance is derived by the verifier from what it
+ * can prove and is never declared by the document (§3.4, §8.5).
+ *
+ * `row_version` is likewise NOT a member: it belongs to `row_payload` (§8.4) and
+ * to the `spawn_events` row, and adding it here would change `cred_digest` and
+ * the published member count. The credential's own version member is
+ * `cred_version`, which is required with no default.
+ */
+export interface AuthorityCredentialPayload {
+  /** `spawn_events.row_hash` of the birth, or null when no birth event exists. */
+  readonly birth_row_hash: string | null;
+  /** Depth in the spawn tree; part of what the child is. */
+  readonly binding_birth_depth: number;
+  /** `nostr_identity_bindings.expires_at`, or null for a permanent identity. */
+  readonly binding_expires_at: string | null;
+  /** `nostr_identity_bindings.id` — the row this credential is about. */
+  readonly binding_ref: string;
+  /** The status the issuer saw, from the binding's own vocabulary (`010:156`). */
+  readonly binding_status: 'active' | 'suspended' | 'revoked';
+  /** Digest dispatch; must equal the `authority-credential` tag version (§8.2). */
+  readonly cred_version: number;
+  /**
+   * `delegated_authority.allowed_kinds`, or null on a binding-half credential.
+   * All-or-none with the other three delegation members (§6.1 of `13`); when
+   * non-null it is a non-empty array.
+   */
+  readonly deleg_allowed_kinds: readonly number[] | null;
+  /** `delegated_authority.expires_at`, or null when the delegation is permanent. */
+  readonly deleg_expires_at: string | null;
+  /** `delegated_authority.id`, or null on a binding-half credential. */
+  readonly deleg_ref: string | null;
+  /**
+   * `delegated_authority.status`, or null on a binding-half credential.
+   * **No `suspended`**: the delegation vocabulary has none (`010:220`).
+   */
+  readonly deleg_status: 'active' | 'revoked' | 'expired' | null;
+  /** The tenant key; the credential is group-scoped. */
+  readonly group_id: string;
+  /** Start of the window; server time at mint, issuer-signed (`13` C-G2c-1). */
+  readonly issued_at: string;
+  /** The key that signed the commitment (D-1), or null when unsigned. */
+  readonly issuer_pubkey: string | null;
+  /** The issuer's Schnorr signature over `commitment_digest`, or null. */
+  readonly issuer_signature: string | null;
+  /** The conditions half of a NIP-26 token, verbatim; null on every write path today. */
+  readonly nip26_conditions: string | null;
+  /** Must equal `issuer_pubkey` at `delegated`. */
+  readonly nip26_delegator_pubkey: string | null;
+  /** The NIP-26 signature; portable to any NIP-26 verifier. */
+  readonly nip26_signature: string | null;
+  /** The heartbeat: the clamp of §5.3. Absence is a refusal; null is not permitted. */
+  readonly not_after: string;
+  /** Role is authority-relevant in the schema's own vocabulary. */
+  readonly role: 'adult' | 'offspring';
+  /** Reserved: kind:1040 event id. **Must be null in `cred_version: 1`** (K2). */
+  readonly seam_anchor: string | null;
+  /** Reserved: card reference for cross-role revocation. */
+  readonly seam_card_ref: string | null;
+  /** Reserved: challenge commitment (`13` K9 — immutable carrier only). */
+  readonly seam_ceremony: string | null;
+  /** Reserved: Circles of Trust edge reference. */
+  readonly seam_circle: string | null;
+  /** Reserved: FROST verifying share. **Must be null in `cred_version: 1`** (§7.11). */
+  readonly seam_share_commitment: string | null;
+  /** `spawn_events.spec_hash` — what the child was authorised to be. */
+  readonly spec_hash: string;
+  /** The key this credential authorises; also the NIP-26 delegatee. */
+  readonly subject_pubkey: string;
+  /** Reserved: `satnamd` mandate id — the value plane by reference only. */
+  readonly value_mandate_ref: string | null;
+}
+
+// ---------------------------------------------------------------------------
+// 6c. The issuer commitment — twelve members (design §3.2 as patched by `13`)
+// ---------------------------------------------------------------------------
+
+/**
+ * The server-constructed object the issuer signs. **Always twelve members, with
+ * nulls** — never a conditional shape (`13` §3.2).
+ *
+ * Eleven of the twelve are also credential members; the twelfth,
+ * `commit_version`, the verifier derives from `cred_version` (both are `1` in
+ * v1). That derivation is the rebuild rule: a third party reconstructs the
+ * commitment from the credential alone and verifies the signature over the
+ * digest of these twelve members.
+ *
+ * `issuer_pubkey` and `issuer_signature` are deliberately absent: a signature
+ * does not name its own verification key, and the signature cannot cover itself.
+ */
+export interface AuthorityCommitmentPayload {
+  /** D-1's fourth fact: the death date the issuer is authorising. */
+  readonly binding_expires_at: string | null;
+  /** D-1's third fact: which identity row, not merely which pubkey. */
+  readonly binding_ref: string;
+  /** C-G2c-1: the status the issuer saw. A post-mint flip breaks the signature. */
+  readonly binding_status: 'active' | 'suspended' | 'revoked';
+  /** Dispatch; the verifier derives it from `cred_version` (rebuild rule). */
+  readonly commit_version: number;
+  /** The delegation's kind list; non-empty when non-null. */
+  readonly deleg_allowed_kinds: readonly number[] | null;
+  /** When the delegation ends. */
+  readonly deleg_expires_at: string | null;
+  /** Which delegation row. */
+  readonly deleg_ref: string | null;
+  /** The delegation's status; null on a binding-half commitment. No `suspended`. */
+  readonly deleg_status: 'active' | 'revoked' | 'expired' | null;
+  /** D-1's first fact: the tenant. */
+  readonly group_id: string;
+  /** C-G2c-1: the start of the window, now issuer-signed. */
+  readonly issued_at: string;
+  /** D-1's second fact. */
+  readonly role: 'adult' | 'offspring';
+  /** The key being authorised; without it the signature authorises nobody. */
+  readonly subject_pubkey: string;
+}
+
+// ---------------------------------------------------------------------------
 // 7. The closed member sets
 // ---------------------------------------------------------------------------
 
 type MemberRule =
   | { readonly kind: 'uuid'; readonly nullable: boolean }
   | { readonly kind: 'hex64'; readonly nullable: boolean }
+  | { readonly kind: 'hex128'; readonly nullable: boolean }
   | { readonly kind: 'iso-timestamp'; readonly nullable: boolean }
   | { readonly kind: 'int'; readonly nullable: boolean }
   | { readonly kind: 'enum'; readonly nullable: boolean; readonly values: readonly string[] }
   | { readonly kind: 'int-array'; readonly nullable: boolean }
-  | { readonly kind: 'relay-array'; readonly nullable: boolean };
+  | { readonly kind: 'relay-array'; readonly nullable: boolean }
+  | { readonly kind: 'mandate-ref'; readonly nullable: boolean }
+  | { readonly kind: 'card-uid'; readonly nullable: boolean }
+  | { readonly kind: 'conditions'; readonly nullable: boolean };
 
 const SPAWN_ROLES = ['adult', 'offspring'] as const;
 const EVENT_TYPES = ['birth', 'tombstone'] as const;
@@ -388,6 +562,59 @@ const SPEC_RULES: Record<keyof SpawnSpecPayload, MemberRule> = {
 };
 
 /**
+ * The binding's status vocabulary (`010:156`) and the delegation's (`010:220`).
+ * They are different closed sets on purpose: a binding can be suspended
+ * reversibly, a delegation cannot (`09` §2.10).
+ */
+const BINDING_STATUSES = ['active', 'suspended', 'revoked'] as const;
+const DELEGATION_STATUSES = ['active', 'revoked', 'expired'] as const;
+
+const AUTHORITY_CREDENTIAL_RULES: Record<keyof AuthorityCredentialPayload, MemberRule> = {
+  birth_row_hash: { kind: 'hex64', nullable: true },
+  binding_birth_depth: { kind: 'int', nullable: false },
+  binding_expires_at: { kind: 'iso-timestamp', nullable: true },
+  binding_ref: { kind: 'uuid', nullable: false },
+  binding_status: { kind: 'enum', nullable: false, values: BINDING_STATUSES },
+  cred_version: { kind: 'int', nullable: false },
+  deleg_allowed_kinds: { kind: 'int-array', nullable: true },
+  deleg_expires_at: { kind: 'iso-timestamp', nullable: true },
+  deleg_ref: { kind: 'uuid', nullable: true },
+  deleg_status: { kind: 'enum', nullable: true, values: DELEGATION_STATUSES },
+  group_id: { kind: 'uuid', nullable: false },
+  issued_at: { kind: 'iso-timestamp', nullable: false },
+  issuer_pubkey: { kind: 'hex64', nullable: true },
+  issuer_signature: { kind: 'hex128', nullable: true },
+  nip26_conditions: { kind: 'conditions', nullable: true },
+  nip26_delegator_pubkey: { kind: 'hex64', nullable: true },
+  nip26_signature: { kind: 'hex128', nullable: true },
+  not_after: { kind: 'iso-timestamp', nullable: false },
+  role: { kind: 'enum', nullable: false, values: SPAWN_ROLES },
+  seam_anchor: { kind: 'hex64', nullable: true },
+  seam_card_ref: { kind: 'card-uid', nullable: true },
+  seam_ceremony: { kind: 'hex64', nullable: true },
+  seam_circle: { kind: 'hex64', nullable: true },
+  seam_share_commitment: { kind: 'hex64', nullable: true },
+  spec_hash: { kind: 'hex64', nullable: false },
+  subject_pubkey: { kind: 'hex64', nullable: false },
+  value_mandate_ref: { kind: 'mandate-ref', nullable: true },
+};
+
+const AUTHORITY_COMMITMENT_RULES: Record<keyof AuthorityCommitmentPayload, MemberRule> = {
+  binding_expires_at: { kind: 'iso-timestamp', nullable: true },
+  binding_ref: { kind: 'uuid', nullable: false },
+  binding_status: { kind: 'enum', nullable: false, values: BINDING_STATUSES },
+  commit_version: { kind: 'int', nullable: false },
+  deleg_allowed_kinds: { kind: 'int-array', nullable: true },
+  deleg_expires_at: { kind: 'iso-timestamp', nullable: true },
+  deleg_ref: { kind: 'uuid', nullable: true },
+  deleg_status: { kind: 'enum', nullable: true, values: DELEGATION_STATUSES },
+  group_id: { kind: 'uuid', nullable: false },
+  issued_at: { kind: 'iso-timestamp', nullable: false },
+  role: { kind: 'enum', nullable: false, values: SPAWN_ROLES },
+  subject_pubkey: { kind: 'hex64', nullable: false },
+};
+
+/**
  * Ascending by UTF-16 code unit (§8.3 rule 3). Declared rather than relying on
  * `Array.prototype.sort`'s default, so the ordering rule is visible in the code
  * that depends on it.
@@ -414,6 +641,22 @@ export const SPAWN_ROW_KEYS: readonly string[] = Object.freeze(
 /** The ten spec keys, in canonical emission order (K8). */
 export const SPAWN_SPEC_KEYS: readonly string[] = Object.freeze(
   Object.keys(SPEC_RULES).sort(compareCodeUnits),
+);
+
+/**
+ * The twenty-seven credential keys, in canonical emission order (§8.5).
+ *
+ * Exported so a verifier can assert set equality against the design in both
+ * directions, and so a builder can snapshot exactly the closed set rather than
+ * copying whatever the caller handed it.
+ */
+export const AUTHORITY_CREDENTIAL_KEYS: readonly string[] = Object.freeze(
+  Object.keys(AUTHORITY_CREDENTIAL_RULES).sort(compareCodeUnits),
+);
+
+/** The twelve commitment keys, in canonical emission order (§3.2 as patched). */
+export const AUTHORITY_COMMITMENT_KEYS: readonly string[] = Object.freeze(
+  Object.keys(AUTHORITY_COMMITMENT_RULES).sort(compareCodeUnits),
 );
 
 // ---------------------------------------------------------------------------
@@ -476,12 +719,103 @@ interface DomainSchema {
 }
 
 /**
- * Typed as a total map over the two spawn domains, so adding a domain to
- * `SpawnDomain` without a schema is a compile error. Widened immediately to a
+ * The delegation quartet is all-or-none (`13` §6.1, C-G2c-4).
+ *
+ * `deleg_ref` non-null iff `deleg_status`, `deleg_allowed_kinds` and
+ * `deleg_expires_at` are all non-null; and when non-null the kind list is
+ * non-empty. The converse is enforced too: a binding-half credential carries
+ * four nulls, never a partial arm. This is a cross-member rule, so no
+ * per-member grammar can express it, and an implementation must not be able to
+ * skip it by optional chaining.
+ */
+function assertDelegationQuartet(payload: Readonly<Record<string, unknown>>): void {
+  const ref = payload['deleg_ref'];
+  if (ref === null) {
+    if (payload['deleg_status'] !== null) {
+      throw new CanonicalisationError(
+        'deleg_status',
+        'a null deleg_ref requires deleg_status to be null (the quartet is all-or-none)',
+      );
+    }
+    if (payload['deleg_allowed_kinds'] !== null) {
+      throw new CanonicalisationError(
+        'deleg_allowed_kinds',
+        'a null deleg_ref requires deleg_allowed_kinds to be null (the quartet is all-or-none)',
+      );
+    }
+    if (payload['deleg_expires_at'] !== null) {
+      throw new CanonicalisationError(
+        'deleg_expires_at',
+        'a null deleg_ref requires deleg_expires_at to be null (the quartet is all-or-none)',
+      );
+    }
+    return;
+  }
+  if (payload['deleg_status'] === null) {
+    throw new CanonicalisationError(
+      'deleg_status',
+      'a non-null deleg_ref requires deleg_status (the quartet is all-or-none)',
+    );
+  }
+  if (payload['deleg_expires_at'] === null) {
+    throw new CanonicalisationError(
+      'deleg_expires_at',
+      'a non-null deleg_ref requires deleg_expires_at (the quartet is all-or-none)',
+    );
+  }
+  const kinds = payload['deleg_allowed_kinds'];
+  if (kinds === null) {
+    throw new CanonicalisationError(
+      'deleg_allowed_kinds',
+      'a non-null deleg_ref requires deleg_allowed_kinds (the quartet is all-or-none)',
+    );
+  }
+  if (Array.isArray(kinds) && kinds.length === 0) {
+    throw new CanonicalisationError(
+      'deleg_allowed_kinds',
+      'a delegation-half kind list must not be empty: the empty set is the WIDEST value in the library, not the narrowest (K4)',
+    );
+  }
+}
+
+/**
+ * The three all-or-none invariants the credential parser must enforce before any
+ * rung is computed (`13` §6.1, C-G2c-4). Each violation is a malformed
+ * credential; `self` is not available for a half-arm.
+ */
+function assertCredentialShape(payload: Readonly<Record<string, unknown>>): void {
+  assertDelegationQuartet(payload);
+
+  const issuerPubkey = payload['issuer_pubkey'];
+  const issuerSignature = payload['issuer_signature'];
+  if ((issuerPubkey === null) !== (issuerSignature === null)) {
+    throw new CanonicalisationError(
+      'issuer_signature',
+      'the issuer arm is all-or-none: issuer_pubkey and issuer_signature are both null or both non-null',
+    );
+  }
+
+  const nip26Members = [
+    payload['nip26_conditions'],
+    payload['nip26_delegator_pubkey'],
+    payload['nip26_signature'],
+  ];
+  const nonNull = nip26Members.filter((member) => member !== null).length;
+  if (nonNull !== 0 && nonNull !== nip26Members.length) {
+    throw new CanonicalisationError(
+      'nip26_signature',
+      'the NIP-26 arm is all-or-none: nip26_conditions, nip26_delegator_pubkey and nip26_signature are all null or all non-null',
+    );
+  }
+}
+
+/**
+ * Typed as a total map over every implemented domain, so adding a domain to
+ * `HashedDomain` without a schema is a compile error. Widened immediately to a
  * string-keyed table so the runtime guard against an unknown domain (a JavaScript
  * caller can pass anything) is a real branch rather than dead code.
  */
-const SCHEMAS: Readonly<Record<SpawnDomain, DomainSchema>> = {
+const SCHEMAS: Readonly<Record<HashedDomain, DomainSchema>> = {
   'spawn-row': {
     rules: ROW_RULES,
     keys: SPAWN_ROW_KEYS,
@@ -492,6 +826,18 @@ const SCHEMAS: Readonly<Record<SpawnDomain, DomainSchema>> = {
     rules: SPEC_RULES,
     keys: SPAWN_SPEC_KEYS,
     versionMember: 'spec_version',
+  },
+  'authority-credential': {
+    rules: AUTHORITY_CREDENTIAL_RULES,
+    keys: AUTHORITY_CREDENTIAL_KEYS,
+    versionMember: 'cred_version',
+    crossMember: assertCredentialShape,
+  },
+  'authority-commitment': {
+    rules: AUTHORITY_COMMITMENT_RULES,
+    keys: AUTHORITY_COMMITMENT_KEYS,
+    versionMember: 'commit_version',
+    crossMember: assertDelegationQuartet,
   },
 };
 
@@ -588,6 +934,10 @@ function serialiseMember(rule: MemberRule, value: unknown, path: string): string
       return quote(requirePattern(value, UUID_SHAPE, path, 'a lowercase UUID'));
     case 'hex64':
       return quote(requirePattern(value, HEX64_SHAPE, path, '64 lowercase hex characters'));
+    case 'hex128':
+      return quote(
+        requirePattern(value, HEX128_SHAPE, path, '128 lowercase hex characters (a 64-byte signature)'),
+      );
     case 'iso-timestamp':
       return quote(
         requirePattern(value, ISO_UTC_MILLIS, path, 'an ISO-8601 UTC timestamp with milliseconds'),
@@ -612,6 +962,19 @@ function serialiseMember(rule: MemberRule, value: unknown, path: string): string
       relays.sort(compareCodeUnits);
       return `[${relays.map(quote).join(',')}]`;
     }
+    case 'mandate-ref':
+      return quote(requirePattern(value, MANDATE_REF_SHAPE, path, 'a mandate reference'));
+    case 'card-uid':
+      return quote(requirePattern(value, CARD_UID_SHAPE, path, 'a card UID (8-16 lowercase hex)'));
+    case 'conditions':
+      return quote(
+        requirePattern(
+          value,
+          CONDITIONS_SHAPE,
+          path,
+          'a NIP-26 conditions string of kind=/created_at</created_at> terms',
+        ),
+      );
   }
 }
 
@@ -639,7 +1002,7 @@ export interface CanonicalDomainPayload {
  * @throws {CanonicalisationError} on a missing member, an unknown member, a
  *         value outside the member's grammar, or a broken cross-member rule
  */
-export function canonicalPayload(domain: SpawnDomain, payload: unknown): CanonicalDomainPayload {
+export function canonicalPayload(domain: HashedDomain, payload: unknown): CanonicalDomainPayload {
   const schema = SCHEMA_TABLE[domain];
   if (schema === undefined) {
     throw new CanonicalisationError('$', `unknown canonicalisation domain: ${String(domain)}`);
@@ -701,6 +1064,6 @@ export function canonicalPayload(domain: SpawnDomain, payload: unknown): Canonic
  * (every digest composition does) should call {@link canonicalPayload} so it
  * reads the validated value rather than re-deriving it.
  */
-export function canonicalJson(domain: SpawnDomain, payload: unknown): string {
+export function canonicalJson(domain: HashedDomain, payload: unknown): string {
   return canonicalPayload(domain, payload).canonical;
 }

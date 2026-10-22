@@ -255,7 +255,13 @@ describe('closed sets (§8.3 rules 1 and 2)', () => {
     expect(() => canonicalJson('spawn-spec', null)).toThrow(/payload must be a JSON object/);
     expect(() => canonicalJson('spawn-spec', [])).toThrow(/payload must be a JSON object/);
     expect(() => canonicalJson('spawn-spec', 'x')).toThrow(/payload must be a JSON object/);
-    expect(() => canonicalJson('authority-credential' as never, spec())).toThrow(
+    // The exemplar is a name outside the published five. It was
+    // 'authority-credential' while only the two spawn domains had schemas; that
+    // domain now has one (WP-E), so the assertion keeps its meaning by naming a
+    // name that is genuinely unlisted rather than weakening the check. It is
+    // deliberately NOT 'card-authz': that domain is merely unimplemented, and a
+    // test pinned to it would become a trap for the work package that adds it.
+    expect(() => canonicalJson('spawn-unlisted' as never, spec())).toThrow(
       /unknown canonicalisation domain/,
     );
   });

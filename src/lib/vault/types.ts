@@ -141,6 +141,136 @@ export interface Nip46PairingState {
 }
 
 // ---------------------------------------------------------------------------
+// Authority Credential (Bot-Mother delegated authority)
+// ---------------------------------------------------------------------------
+
+/**
+ * The twenty-seven-member authority credential of
+ * `09-design-final-engineering-lead.md` §8.5, as patched by
+ * `13-design-patch-engineering-lead.md`.
+ *
+ * Stored in `vault/identities/{subject_pubkey}.authority` (see
+ * {@link VaultOps.storeAuthorityCredential}), which is inside the `identities`
+ * directory both hardcoded vault directory lists already carry — so the record
+ * is created by `initialize` and included in an encrypted backup with no list
+ * change.
+ *
+ * The set is CLOSED. Three members are deliberately absent and must never be
+ * added: `custody_mode` (a signing route, not authority), `parent_binding_id`
+ * (lineage is the spawn log's job) and any declared `assurance` field —
+ * assurance is derived by the verifier from what it can prove and is never
+ * declared by the document (§3.4). `row_version` is not a member either: it
+ * belongs to the spawn row payload (§8.4), and the credential's own version
+ * member is `cred_version`.
+ *
+ * The type is declarative only; every member is validated by
+ * `src/lib/authority/credential.ts` against the canonicaliser's closed rule
+ * table before it is hashed or stored.
+ */
+export interface AuthorityCredential {
+  /** `spawn_events.row_hash` of the birth, or null when no birth event exists. */
+  birth_row_hash: string | null;
+
+  /** Depth in the spawn tree. */
+  binding_birth_depth: number;
+
+  /** `nostr_identity_bindings.expires_at`, or null for a permanent identity. */
+  binding_expires_at: string | null;
+
+  /** `nostr_identity_bindings.id` — the row this credential is about. */
+  binding_ref: string;
+
+  /** The binding status the issuer saw (`010:156`). Windowed, not live. */
+  binding_status: 'active' | 'suspended' | 'revoked';
+
+  /** Digest dispatch; must equal the `authority-credential` tag version. `1` in v1. */
+  cred_version: number;
+
+  /** `delegated_authority.allowed_kinds`; null on a binding-half credential. */
+  deleg_allowed_kinds: readonly number[] | null;
+
+  /** `delegated_authority.expires_at`, or null when the delegation is permanent. */
+  deleg_expires_at: string | null;
+
+  /** `delegated_authority.id`; null on a binding-half credential. */
+  deleg_ref: string | null;
+
+  /** `delegated_authority.status` (`010:220`). No `suspended` in this vocabulary. */
+  deleg_status: 'active' | 'revoked' | 'expired' | null;
+
+  /** The tenant key; the credential is group-scoped. */
+  group_id: string;
+
+  /** Start of the validity window, issuer-signed (`13` C-G2c-1). */
+  issued_at: string;
+
+  /** The key that signed the commitment (D-1), or null when unsigned. */
+  issuer_pubkey: string | null;
+
+  /** 64-byte BIP-340 Schnorr signature over `commitment_digest`, or null. */
+  issuer_signature: string | null;
+
+  /** The NIP-26 conditions half, verbatim. Null on every write path today. */
+  nip26_conditions: string | null;
+
+  /** Must equal `issuer_pubkey` at the `delegated` rung. */
+  nip26_delegator_pubkey: string | null;
+
+  /** The NIP-26 signature; portable to any NIP-26 verifier. */
+  nip26_signature: string | null;
+
+  /** The heartbeat: `min(issued_at + W, binding_expires_at, deleg_expires_at)`. */
+  not_after: string;
+
+  /** `adult` | `offspring` — the schema's own bot-role vocabulary. */
+  role: 'adult' | 'offspring';
+
+  /** Reserved: kind:1040 event id. Must be null in `cred_version: 1` (K2). */
+  seam_anchor: string | null;
+
+  /** Reserved: card reference for cross-role revocation. */
+  seam_card_ref: string | null;
+
+  /** Reserved: challenge commitment (immutable carrier only — `13` K9). */
+  seam_ceremony: string | null;
+
+  /** Reserved: Circles of Trust edge reference. */
+  seam_circle: string | null;
+
+  /** Reserved: FROST verifying share. Must be null in `cred_version: 1` (§7.11). */
+  seam_share_commitment: string | null;
+
+  /** `spawn_events.spec_hash` — what the child was authorised to be. */
+  spec_hash: string;
+
+  /** The key this credential authorises; also the NIP-26 delegatee. */
+  subject_pubkey: string;
+
+  /** Reserved: `satnamd` mandate id — the value plane by reference only. */
+  value_mandate_ref: string | null;
+}
+
+/**
+ * The stored wrapper around an {@link AuthorityCredential}.
+ *
+ * `cred_digest` is
+ * `lowercase_hex(SHA-256(domain_tag("authority-credential", cred_version) || utf8(canonical_json(credential))))`
+ * over the credential object only. It does **not** cover `fetched_at` (written
+ * by the device) or itself, so it is an integrity check and not an
+ * authenticator at any rung (§8.5).
+ */
+export interface AuthorityCredentialRecord {
+  /** The credential exactly as minted and parsed. */
+  credential: AuthorityCredential;
+
+  /** 64 lowercase hex over the canonical credential bytes. */
+  cred_digest: string;
+
+  /** When the device fetched the record: ISO-8601 UTC with milliseconds. */
+  fetched_at: string;
+}
+
+// ---------------------------------------------------------------------------
 // Encrypted LLM Keys
 // ---------------------------------------------------------------------------
 
@@ -589,6 +719,78 @@ export interface VaultOps {
    * @throws {VaultError.VaultLocked} if vault is locked
    */
   getOtsReceipt(eventId: string): Promise<unknown>;
+
+  // -------------------------------------------------------------------------
+  // Authority credential and NFC counter (bot-mother authority)
+  // -------------------------------------------------------------------------
+
+  /**
+   * Store an authority credential record for a subject, encrypted under the
+   * master key. Stored at `vault/identities/{subjectPubkey}.authority`.
+   *
+   * The subject is a 64-character lowercase hex pubkey and is validated before
+   * the path is built: `Vault.path` does not sanitise, so an unvalidated value
+   * in a filename is a traversal.
+   *
+   * @param subjectPubkey - 64-character lowercase hex pubkey the credential authorises
+   * @param record - The credential, its `cred_digest` and the device fetch time
+   * @throws {VaultError.VaultLocked} if vault is locked
+   * @throws {Error} when `subjectPubkey` is not 64 lowercase hex
+   */
+  storeAuthorityCredential(
+    subjectPubkey: string,
+    record: AuthorityCredentialRecord,
+  ): Promise<void>;
+
+  /**
+   * Retrieve and decrypt an authority credential record.
+   *
+   * @param subjectPubkey - 64-character lowercase hex pubkey
+   * @returns The record, or null when no credential is stored for this subject
+   * @throws {VaultError.VaultLocked} if vault is locked
+   * @throws {Error} when `subjectPubkey` is not 64 lowercase hex
+   */
+  getAuthorityCredential(subjectPubkey: string): Promise<AuthorityCredentialRecord | null>;
+
+  /**
+   * Delete an authority credential record. Does not throw when none exists.
+   *
+   * This method has no production caller in this change-group: deleting an nsec
+   * does not delete its authority record (§6.4, SEC-G2-BM-33 carried). The
+   * operator action is to call this explicitly.
+   *
+   * @param subjectPubkey - 64-character lowercase hex pubkey
+   * @throws {VaultError.VaultLocked} if vault is locked
+   * @throws {Error} when `subjectPubkey` is not 64 lowercase hex
+   */
+  deleteAuthorityCredential(subjectPubkey: string): Promise<void>;
+
+  /**
+   * Persist the highest accepted NTAG424 SUN counter for a card, so a replayed
+   * SUN message can be refused. Stored at `vault/nfc/{cardUid}.counter`.
+   *
+   * A counter is not a 32-byte key, so it does not occupy the `k1`/`k2` slots
+   * and the key-slot union is not widened (`09` §7.9).
+   *
+   * @param cardUid - 8-16 lowercase hex characters (the SDM uid form)
+   * @param counter - The counter value, a non-negative safe integer
+   * @throws {VaultError.VaultLocked} if vault is locked
+   * @throws {Error} when `cardUid` is not 8-16 lowercase hex, or `counter` is
+   *         not a non-negative safe integer
+   */
+  storeNfcCounter(cardUid: string, counter: number): Promise<void>;
+
+  /**
+   * Read the highest accepted SUN counter for a card.
+   *
+   * @param cardUid - 8-16 lowercase hex characters
+   * @returns The stored counter, or null when none has been stored yet
+   * @throws {VaultError.VaultLocked} if vault is locked
+   * @throws {Error} when `cardUid` is not 8-16 lowercase hex, or a stored entry
+   *         is not a non-negative safe integer (a corrupt floor must refuse,
+   *         never reset)
+   */
+  getNfcCounter(cardUid: string): Promise<number | null>;
 
   // -------------------------------------------------------------------------
   // Backup

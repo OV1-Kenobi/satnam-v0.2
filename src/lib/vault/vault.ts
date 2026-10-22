@@ -13,6 +13,7 @@
  *   wrapping.meta       — JSON WrappingKeyMeta (not secret)
  *   identities/
  *     {npub}.nsec       — XChaCha20-Poly1305(masterKey, nsecBytes)
+ *     {subject_pubkey}.authority — XChaCha20-Poly1305(masterKey, JSON(AuthorityCredentialRecord))
  *   frost/
  *     {group_npub}.bfprofile
  *     {group_npub}.bfshare
@@ -21,6 +22,7 @@
  *   nfc/
  *     {card_uid}.k1
  *     {card_uid}.k2
+ *     {card_uid}.counter — the SUN counter floor (not a key; no slot union change)
  *   nip46/
  *     {session_id}.pairing
  *   agents/
@@ -57,6 +59,7 @@ import type {
   EncryptedLlmKeys,
   CashuProof,
   WrappingKeyMeta,
+  AuthorityCredentialRecord,
 } from './types.js';
 import { VaultError, DEFAULT_VAULT_CONFIG, DEFAULT_VAULT_SETTINGS } from './types.js';
 
@@ -451,6 +454,52 @@ function zeroBytes(buf: Uint8Array): void {
 }
 
 // ---------------------------------------------------------------------------
+// Path-safety guards
+// ---------------------------------------------------------------------------
+//
+// `Vault.path` concatenates its arguments into a storage path and does NOT
+// sanitise them, and the OPFS backend splits the result on `/`. Any identifier
+// that reaches a filename therefore has to be validated BEFORE the path is
+// built: an unchecked value containing `/`, `\`, `.` or `..` is a traversal out
+// of the vault directory. `storeNfcKey` is the pre-existing example of a caller
+// that does not validate; this module's new paths do, and the omission there is
+// recorded as an adjacent defect (`09` §6.4) rather than changed, because
+// changing it would touch every existing caller.
+
+/** `^[0-9a-f]{64}$` — a Nostr x-only pubkey, and the authority credential's key. */
+const SUBJECT_PUBKEY_SHAPE = /^[0-9a-f]{64}$/;
+
+/** `^[0-9a-f]{8,16}$` — the NTAG424 SDM uid form (§8.3 `card UIDs`). */
+const CARD_UID_SHAPE = /^[0-9a-f]{8,16}$/;
+
+/**
+ * Validate a subject pubkey before it becomes a filename.
+ *
+ * The value is never echoed in the error: a rejected identifier is exactly the
+ * kind of string that should not be copied into a log.
+ *
+ * @internal
+ */
+function requireSubjectPubkey(value: string): string {
+  if (typeof value !== 'string' || !SUBJECT_PUBKEY_SHAPE.test(value)) {
+    throw new Error('invalid subject pubkey: expected 64 lowercase hex characters');
+  }
+  return value;
+}
+
+/**
+ * Validate a card UID before it becomes a filename or a salt.
+ *
+ * @internal
+ */
+function requireCardUid(value: string): string {
+  if (typeof value !== 'string' || !CARD_UID_SHAPE.test(value)) {
+    throw new Error('invalid card uid: expected 8-16 lowercase hex characters');
+  }
+  return value;
+}
+
+// ---------------------------------------------------------------------------
 // Vault Implementation
 // ---------------------------------------------------------------------------
 
@@ -837,6 +886,102 @@ export class Vault implements VaultOps {
     const key = this.requireUnlocked();
     this.resetIdleTimer();
     return this.readDecrypted(key, this.path('nfc', `${cardUid}.${keySlot}`));
+  }
+
+  // -------------------------------------------------------------------------
+  // Authority credential and NFC counter (bot-mother authority, WP-E)
+  // -------------------------------------------------------------------------
+
+  /** @inheritdoc */
+  async storeAuthorityCredential(
+    subjectPubkey: string,
+    record: AuthorityCredentialRecord,
+  ): Promise<void> {
+    // Validated first, before the path is built and before the vault is touched
+    // (see the path-safety guards above).
+    const subject = requireSubjectPubkey(subjectPubkey);
+    const key = this.requireUnlocked();
+    this.resetIdleTimer();
+    await this.writeEncrypted(
+      key,
+      this.path('identities', `${subject}.authority`),
+      utf8ToBytes(JSON.stringify(record)),
+    );
+  }
+
+  /** @inheritdoc */
+  async getAuthorityCredential(
+    subjectPubkey: string,
+  ): Promise<AuthorityCredentialRecord | null> {
+    const subject = requireSubjectPubkey(subjectPubkey);
+    const key = this.requireUnlocked();
+    this.resetIdleTimer();
+    try {
+      const plaintext = await this.readDecrypted(
+        key,
+        this.path('identities', `${subject}.authority`),
+      );
+      // A decryptable but unparseable record throws rather than reading as
+      // absent: a corrupt credential must fail closed, not vanish.
+      return JSON.parse(bytesToUtf8(plaintext)) as AuthorityCredentialRecord;
+    } catch (err) {
+      if (err instanceof Error && err.message === VaultError.IdentityNotFound) {
+        return null;
+      }
+      throw err;
+    }
+  }
+
+  /** @inheritdoc */
+  async deleteAuthorityCredential(subjectPubkey: string): Promise<void> {
+    const subject = requireSubjectPubkey(subjectPubkey);
+    this.requireUnlocked();
+    this.resetIdleTimer();
+    const storage = await this.getStorage();
+    await storage.delete(this.path('identities', `${subject}.authority`));
+  }
+
+  /** @inheritdoc */
+  async storeNfcCounter(cardUid: string, counter: number): Promise<void> {
+    const uid = requireCardUid(cardUid);
+    if (typeof counter !== 'number' || !Number.isSafeInteger(counter) || counter < 0) {
+      throw new Error('invalid nfc counter: expected a non-negative safe integer');
+    }
+    const key = this.requireUnlocked();
+    this.resetIdleTimer();
+    await this.writeEncrypted(
+      key,
+      this.path('nfc', `${uid}.counter`),
+      utf8ToBytes(String(counter)),
+    );
+  }
+
+  /** @inheritdoc */
+  async getNfcCounter(cardUid: string): Promise<number | null> {
+    const uid = requireCardUid(cardUid);
+    const key = this.requireUnlocked();
+    this.resetIdleTimer();
+    let plaintext: Uint8Array;
+    try {
+      plaintext = await this.readDecrypted(key, this.path('nfc', `${uid}.counter`));
+    } catch (err) {
+      if (err instanceof Error && err.message === VaultError.IdentityNotFound) {
+        return null;
+      }
+      throw err;
+    }
+    const text = bytesToUtf8(plaintext);
+    // A stored floor that is not a non-negative integer is corrupt. It must
+    // refuse rather than reset: a corrupted floor that reads as "absent" would
+    // silently re-open the replay window the floor exists to close.
+    if (!/^(0|[1-9][0-9]*)$/.test(text)) {
+      throw new Error('invalid nfc counter entry: not a non-negative integer');
+    }
+    const value = Number(text);
+    if (!Number.isSafeInteger(value)) {
+      throw new Error('invalid nfc counter entry: outside the safe integer range');
+    }
+    return value;
   }
 
   // -------------------------------------------------------------------------
