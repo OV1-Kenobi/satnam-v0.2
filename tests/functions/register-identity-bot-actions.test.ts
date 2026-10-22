@@ -17,9 +17,14 @@
  *    token is REFUSED with 400 and no row is written; when no token is supplied
  *    the inserted row carries `delegation_token: null` in every case.
  *
- *  - Condition 10 (migration-application gate): the named gate is closed, and
- *    migrations 010/011 still carry their DRAFT / DO NOT APPLY headers, so no
- *    test or configuration here pretends those tables are live.
+ *  - Condition 10 (migration-application CODE gate): the named gate is the
+ *    application-level constant and it is still closed
+ *    (`BOT_ACTIONS_MIGRATION_APPLICATION_CONFIRMED = false`), so no test here
+ *    pretends those tables are live in code. The migration FILES are a separate
+ *    authority: the founder lifted the 008-011 file gate on 2026-10-08, and after
+ *    the 2026-10-22 readiness review of 008/009 those files carry an APPROVAL
+ *    MARKER instead of the DRAFT / DO NOT APPLY banner. Lifting a file banner
+ *    does not flip this constant, and nothing in this slice changes it.
  *
  *  - Condition 11 (dependency count): `dependencies` is 21 (the plan said 22 —
  *    that was wrong; `devDependencies` is the 22), against the S8 ceiling of 22,
@@ -1043,7 +1048,7 @@ describe('C12 — no UI-driven action writes the sign-event audit table', () => 
   });
 });
 
-describe('Condition 10 — the migration-application gate is closed and named', () => {
+describe('Condition 10 — the migration-application CODE gate is closed and named', () => {
   it('BOT_ACTIONS_MIGRATION_APPLICATION_CONFIRMED is the constant false, with no setter and no env read', () => {
     expect(BOT_ACTIONS_MIGRATION_APPLICATION_CONFIRMED).toBe(false);
 
@@ -1053,14 +1058,16 @@ describe('Condition 10 — the migration-application gate is closed and named', 
     expect(source).not.toMatch(/BOT_ACTIONS_MIGRATION_APPLICATION_CONFIRMED\s*=\s*.*process\.env/);
   });
 
-  it('migrations 010 and 011 still carry their DRAFT / DO NOT APPLY headers on disk', () => {
+  it('migrations 010 and 011 carry the 2026-10-08 approval marker, not the withdrawn banner', () => {
     for (const file of [
       'database/migrations/010_bot_identity_and_delegation.sql',
       'database/migrations/011_bot_audit_log.sql',
     ]) {
       const sql = fs.readFileSync(path.join(ROOT, file), 'utf8');
-      expect(sql, `${file} must still carry the draft header`).toMatch(/DRAFT FOR REVIEW ONLY/);
-      expect(sql, `${file} must still carry the do-not-apply header`).toMatch(/DO NOT APPLY/);
+      expect(sql, `${file} must carry the approval marker`).toMatch(
+        /APPROVAL MARKER — founder gate LIFTED 2026-10-08/,
+      );
+      expect(sql, `${file} must not still carry the do-not-apply banner`).not.toMatch(/DO NOT APPLY/);
     }
   });
 });

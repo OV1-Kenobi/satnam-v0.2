@@ -82,9 +82,9 @@ The v0.2 schema is the committed migration set in `database/migrations/` — fil
 001 -> 002 -> 003 -> 004 -> 005 -> 006 -> 007 -> 008 -> 009 -> 010 -> 011 -> 012 -> 013 -> 014
 ```
 
-Keep an applied-state record (file name, time applied, result) as you go. The corpus is **not idempotent**: a re-run of `001`, `002`, `008`, `009`, `010`, or `011` fails on its unguarded `ADD CONSTRAINT` / `CREATE POLICY` / `CREATE TRIGGER`, so if a file fails part-way, fix the cause and re-run **only that file**. Each file wraps its statements in its own `BEGIN; … COMMIT;`.
+Keep an applied-state record (file name, time applied, result) as you go. The corpus is **not idempotent**: a re-run of `001`, `002`, `008`, `010`, or `011` fails on its unguarded `ADD CONSTRAINT` / `CREATE POLICY` / `CREATE TRIGGER`, so if a file fails part-way, fix the cause and re-run **only that file**. Each file wraps its statements in its own `BEGIN; … COMMIT;`.
 
-Migrations `008`, `009`, `010`, and `011` carry `DRAFT FOR REVIEW ONLY — DO NOT APPLY` banners. They are part of this greenfield set, but the founder must lift those gates explicitly and in writing before applying them.
+Migrations `008`, `009`, `010`, and `011` **no longer carry the `DRAFT FOR REVIEW ONLY — DO NOT APPLY` banner**. The founder lifted that gate by decision on **2026-10-08** (D5.2), and after the **2026-10-22** readiness review of `008` and `009` the four files carry an approval marker recording the lift, the review, and the condition below. **Condition C1 is operational and binding: `008` is never applied without `013` in the same window.** `008` creates `nfc_issuer_public_read` and `nfc_cards_public_read`; only `013` drops them, so an apply that stops between `011` and `013` leaves card inventory, owner pubkeys and group ids readable by anyone holding the anon key. `015` is outside that lift: it still carries its own banner and no founder decision has named it for apply authority.
 
 The migrations create **22 tables** in the `public` schema:
 

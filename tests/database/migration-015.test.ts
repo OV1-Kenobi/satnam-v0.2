@@ -132,6 +132,8 @@ function tableColumns(table: string): string[] {
 }
 
 describe('migration 015 — gate posture and header', () => {
+  // 015 carries its own banner and no founder decision has named it for apply
+  // authority (WP-G, 2026-10-22), so this assertion is unchanged.
   it('the file exists and still carries its draft / do-not-apply banner', () => {
     expect(fs.existsSync(path.join(ROOT, MIGRATION_REL))).toBe(true);
     expect(SQL).toMatch(/DRAFT FOR REVIEW ONLY/);
@@ -160,7 +162,7 @@ describe('migration 015 — gate posture and header', () => {
     expect(prose(SQL)).toContain('prosecdef = false');
   });
 
-  it('does not lift, edit or reorder the banners on 008 through 011', () => {
+  it('the 008-011 gate was lifted on 2026-10-08: approval marker present, do-not-apply banner gone', () => {
     for (const file of [
       'database/migrations/008_nfc_issuer_and_counters.sql',
       'database/migrations/009_frost_mfa_bindings.sql',
@@ -168,7 +170,19 @@ describe('migration 015 — gate posture and header', () => {
       'database/migrations/011_bot_audit_log.sql',
     ]) {
       const sql = fs.readFileSync(path.join(ROOT, file), 'utf8');
-      expect(sql, `${file} must still carry the do-not-apply banner`).toMatch(/DO NOT APPLY/);
+      expect(sql, `${file} must carry the approval marker`).toMatch(
+        /APPROVAL MARKER — founder gate LIFTED 2026-10-08/,
+      );
+      expect(sql, `${file} must record the 2026-10-22 readiness review of 008/009`).toMatch(
+        /25-review-migrations-008-009-readiness\.md/,
+      );
+      expect(sql, `${file} must record that condition C1 is operational`).toMatch(
+        /CONDITION C1 IS OPERATIONAL/,
+      );
+      expect(sql, `${file} must not still forbid apply`).not.toMatch(/DO NOT APPLY/);
+      expect(sql, `${file} must not still describe itself as a review draft`).not.toMatch(
+        /DRAFT FOR REVIEW ONLY/,
+      );
     }
   });
 });

@@ -1,5 +1,15 @@
 -- =============================================================================
--- DRAFT FOR REVIEW ONLY — DO NOT APPLY — DO NOT PROMOTE WITHOUT FOUNDER GATE
+-- APPROVAL MARKER — founder gate LIFTED 2026-10-08
+--   Gate lifted by founder decision 2026-10-08 (D5.2): migrations 008-011 are
+--   approved to apply.
+--   Readiness review 2026-10-22: 008 and 009 were reviewed for readiness and
+--   their conditions C1-C5 recorded (planning/2026/10-october/
+--   22-plan-bot-mother-lineage-expiry-build/25-review-migrations-008-009-readiness.md).
+--   C2-C5 are closed by that file set.
+--   CONDITION C1 IS OPERATIONAL: 008 is NEVER applied without 013 in the SAME
+--   window. 008 creates nfc_issuer_public_read and nfc_cards_public_read and 013
+--   drops them; an apply that stops between 011 and 013 leaves card inventory,
+--   owner pubkeys and group ids readable with the anon key.
 -- Migration draft: 011_bot_audit_log.sql
 -- Plan: 28-plan-n424-mfa-lnbits-removal, WP MIG-010
 -- Owner: Repository Steward (draft) — promotion to database/migrations is a
