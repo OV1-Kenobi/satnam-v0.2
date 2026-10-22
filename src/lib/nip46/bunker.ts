@@ -37,7 +37,18 @@ import {
   type Nip46PresenceList,
   type Nip46PresenceEventTemplate,
 } from './presence.js';
-import type { VaultOps, Nip46PairingState } from '../vault/types.js';
+import {
+  AUTHORITY_WINDOW_MS,
+  parseCredential,
+  verifyCredential,
+} from '../authority/credential.js';
+import type { ParsedCredential } from '../authority/credential.js';
+import type {
+  CardAuthorization,
+  CardAuthorizationVerifier,
+  SigningRequest,
+} from '../nfc/card-authorization.js';
+import type { VaultOps, Nip46PairingState, AuthorityCredential } from '../vault/types.js';
 
 // ---------------------------------------------------------------------------
 // Pairing & URI generation
@@ -152,6 +163,20 @@ export async function authorizeRequest(
   requestedMethod: string,
   requestedKinds: number[],
 ): Promise<{ authorized: true }> {
+  // 1-2. Presence and pairing expiry, through the private helper shared with
+  // `authorizeDelegatedRequest` (§7.6 steps 1-2). The helper is authoritative and
+  // runs first; its two refusals use the same codes and the same messages.
+  assertPresenceAndPairingExpiry(pairing, authorPubkey, presenceList);
+
+  // PRESERVED VERBATIM, DELIBERATELY. The duplicated comment block below, and the
+  // expiry test it documents, sit inside a range this work package's brief
+  // forbids editing (:163-179). The helper above has already performed both
+  // checks, so this block is a second, idempotent evaluation of the same two
+  // predicates — same codes, same messages, no side effects, no security effect.
+  // It is retained so the protected range stays byte-identical, not because the
+  // check is unreachable by design; deleting it requires lifting that protection
+  // explicitly.
+  //
   // 2. Presence check: author's client pubkey must be in the current presence list
   if (!presenceList.includes(authorPubkey)) {
     throw new Nip46PresenceError(
@@ -178,7 +203,66 @@ export async function authorizeRequest(
     }
   }
 
-  // 4. Method check: requested method must be in declaredMethods on the pairing entry
+  // 4-5. Pairing scope: method and per-kind allowlist, permissively (the pinned
+  // five-argument behaviour). The delegated path calls the strict variant instead.
+  checkPairingScopePermissive(pairing, requestedMethod, requestedKinds);
+
+  return { authorized: true };
+}
+
+/**
+ * The first two checks of BOTH authorization paths (`09` §7.6 steps 1-2).
+ *
+ * Shared so the delegated path cannot drift from the pinned five-argument path on
+ * the two checks that decide whether a request is from a permitted client at all.
+ * The refusals and their messages are the pinned ones.
+ *
+ * SEC-008, as it applies here: an unparseable `expiresAt` is treated as expired
+ * (`Date.now() > NaN` is false, so a malformed date must not fail open), while an
+ * ABSENT `expiresAt` means "never expires" — pinned by
+ * `tests/lib/nip46-bunker.test.ts:239-244`.
+ */
+function assertPresenceAndPairingExpiry(
+  pairing: Nip46PairingState,
+  authorPubkey: string,
+  presenceList: string[],
+): void {
+  if (!presenceList.includes(authorPubkey)) {
+    throw new Nip46PresenceError(
+      'invalid-client-pubkey',
+      'Authorization failed: author not in presence list',
+    );
+  }
+
+  if (pairing.expiresAt !== undefined) {
+    const expiresAtMs = new Date(pairing.expiresAt).getTime();
+    if (Number.isNaN(expiresAtMs) || Date.now() > expiresAtMs) {
+      throw new Nip46PresenceError(
+        'expired-pairing',
+        'Authorization failed: pairing has expired',
+      );
+    }
+  }
+}
+
+/**
+ * Pairing scope, PERMISSIVE — the five-argument path's pinned semantics.
+ *
+ * `declaredMethods` and `signEventKinds` are optional on `Nip46PairingState`, and
+ * an undefined list skips its check (that is the pinned behaviour; the vault
+ * getter drops both, `09` §2.12). An empty `requestedKinds` array is vacuously
+ * every kind, which is why `[1], []` remains authorised.
+ *
+ * K7 item 4 tightens the kind test from "`requestedKinds[0]` only" to "every
+ * element": a two-element array carrying a non-delegated kind is now refused
+ * where the old `[0]`-only test accepted it. This is the ONE permitted behaviour
+ * change on this path (`13` SEC-G2-BM-44).
+ */
+function checkPairingScopePermissive(
+  pairing: Nip46PairingState,
+  requestedMethod: string,
+  requestedKinds: number[],
+): void {
   if (pairing.declaredMethods && !pairing.declaredMethods.includes(requestedMethod)) {
     throw new Nip46PresenceError(
       'invalid-client-pubkey',
@@ -186,19 +270,378 @@ export async function authorizeRequest(
     );
   }
 
-  // 5. Per-kind allowlist: requested kind must appear in signEventKinds
-  if (
-    pairing.signEventKinds &&
-    requestedKinds.length > 0 &&
-    !pairing.signEventKinds.includes(requestedKinds[0]!)
-  ) {
+  if (pairing.signEventKinds && requestedKinds.length > 0) {
+    const declared = pairing.signEventKinds;
+    const offending = requestedKinds.find((kind) => !declared.includes(kind));
+    if (offending !== undefined) {
+      throw new Nip46PresenceError(
+        'invalid-client-pubkey',
+        `Authorization failed: kind ${offending} not in allowlist for this pairing`,
+      );
+    }
+  }
+}
+
+/**
+ * Pairing scope, STRICT — the delegated path only (§7.6 steps 3m-3o).
+ *
+ * An UNDECLARED scope is a refusal here, not a skip: with the vault getter
+ * dropping `declaredMethods` and `signEventKinds` (`09` §2.12), the permissive
+ * checks would be skipped and the card arm would be the only per-client bound on
+ * a credential-bearing path. That is not acceptable, so 3m refuses first. The
+ * tightening applies to this path only; `authorizeRequest` keeps its permissive
+ * behaviour and its pinned tests.
+ *
+ * Two named helpers rather than a boolean parameter: a flag threaded through one
+ * function invites the strict branch being selected by a caller that wanted the
+ * permissive one, and the delegated path must not be able to choose.
+ */
+function checkPairingScopeStrict(
+  pairing: Nip46PairingState,
+  requestedMethod: string,
+  requestedKind: number,
+): void {
+  if (pairing.declaredMethods === undefined || pairing.signEventKinds === undefined) {
     throw new Nip46PresenceError(
-      'invalid-client-pubkey',
-      `Authorization failed: kind ${requestedKinds[0]} not in allowlist for this pairing`,
+      'pairing-scope-undeclared',
+      'Authorization failed: the pairing declares no method or per-kind scope, so the delegated path refuses it',
     );
   }
 
-  return { authorized: true };
+  if (!pairing.declaredMethods.includes(requestedMethod)) {
+    throw new Nip46PresenceError(
+      'invalid-client-pubkey',
+      `Authorization failed: method "${requestedMethod}" not declared for this pairing`,
+    );
+  }
+
+  if (!pairing.signEventKinds.includes(requestedKind)) {
+    throw new Nip46PresenceError(
+      'invalid-client-pubkey',
+      `Authorization failed: kind ${requestedKind} not in allowlist for this pairing`,
+    );
+  }
+}
+
+// ---------------------------------------------------------------------------
+// Delegated authorization gate (C-6, the Tier 2 signing predicate)
+// ---------------------------------------------------------------------------
+
+/**
+ * The authority a delegated request travels with (§7.5).
+ *
+ * The credential, the subject and the card authorisation travel in one bundle so
+ * the arity stays at seven, a five-argument call does not compile, and "you
+ * cannot call the delegated path without supplying the card arm" is a property of
+ * the type: `card_authorization` is required, and `null` is a typed refusal
+ * (`card-authorization-absent`).
+ */
+export interface DelegatedAuthority {
+  /** The key the credential must authorise. Checked against `credential.subject_pubkey` (3c). */
+  readonly signing_subject_pubkey: string;
+  /** The credential record's credential member, or null when none is held (3a). */
+  readonly credential: AuthorityCredential | null;
+  /** The tap-and-PIN result, or null when the arm was skipped (3p). */
+  readonly card_authorization: CardAuthorization | null;
+}
+
+/** The module-private brand of a verified delegated decision (C-G2c-5, `13` §7.1). */
+declare const AUTHORIZED_SIGNING_REQUEST: unique symbol;
+
+/**
+ * The ONLY object a signing step may accept from the delegated gate.
+ *
+ * It carries the request and the subject the card authorised, because
+ * `{ authorized: true }` carried nothing: a caller could verify event A and then
+ * sign event B. The brand symbol is module-private and never exists at runtime,
+ * so a caller cannot fabricate the object without a cast; the only producer is
+ * {@link authorizeDelegatedRequest}.
+ */
+export interface AuthorizedSigningRequest {
+  readonly authorized: true;
+  readonly signing_request: SigningRequest;
+  readonly subject_pubkey: string;
+  readonly [AUTHORIZED_SIGNING_REQUEST]: true;
+}
+
+/** `^[0-9a-f]{64}$` — a 32-byte HMAC-SHA256 token, lowercase hex. */
+const OPERATION_TOKEN_SHAPE = /^[0-9a-f]{64}$/;
+
+/** A delegated-path refusal, with the typed reason of §7.7. */
+function refuseDelegated(
+  code:
+    | 'authority-credential-absent'
+    | 'authority-credential-malformed'
+    | 'authority-credential-subject-mismatch'
+    | 'authority-credential-expired'
+    | 'authority-credential-below-required'
+    | 'binding-not-active'
+    | 'expired-binding'
+    | 'delegation-absent'
+    | 'delegation-not-active'
+    | 'expired-delegation'
+    | 'method-not-signable'
+    | 'kind-not-delegated'
+    | 'card-authorization-absent'
+    | 'card-authorization-mismatch',
+  message: string,
+): never {
+  throw new Nip46PresenceError(code, message);
+}
+
+/**
+ * The delegated decision point — the Tier 2 signing predicate.
+ *
+ * Every argument is required; there is no optional parameter and no default, so a
+ * five-argument call does not compile (the C1 `@ts-expect-error` test).
+ *
+ * Two deliberate differences from the five-argument path (`09` §7.5):
+ *
+ *   - it takes ONE `SigningRequest`, not a `requestedKinds` array, so the `[0]`
+ *     defect and the empty-array hole are unrepresentable rather than checked;
+ *   - the credential, the subject and the card authorisation travel in one
+ *     bundle, so the card arm cannot be omitted by forgetting an argument.
+ *
+ * THE ORDER (all checks conjunctive and fail-closed, so the order has no security
+ * effect; it is chosen for diagnostic truth and to avoid spending a tap on a
+ * request that is already refused):
+ *
+ *   shared  1-2   presence, pairing expiry
+ *   3a-3c         credential present, parseable, and for this subject
+ *   3d            the window and the two death dates — expiry and malformed
+ *   3e-3i         binding status, delegation presence, delegation status
+ *   3j-3k         method signable, kind delegated
+ *   3l            cryptographic verification at `issuer-bound`
+ *   3m-3o         the pairing's declared scope, strictly
+ *   3p-3r         the card arm: present, well-shaped, verified
+ *
+ * 3d is split into its parts rather than performed as one lump, because the
+ * design's single 3d step covers both "the window has passed" and "a member death
+ * date has passed"; performed as one lump, the clamp means a past death date
+ * always makes `not_after` past and the two specific reasons
+ * (`expired-binding`, `expired-delegation`) could never be reported. Splitting it
+ * keeps every expiry reason reachable while preserving the design's rule that
+ * expiry is reported before status (3d before 3e-3i).
+ *
+ * @throws {Nip46PresenceError} one of the nineteen typed reasons of §7.7
+ */
+export async function authorizeDelegatedRequest(
+  pairing: Nip46PairingState,
+  authorPubkey: string,
+  presenceList: string[],
+  requestedMethod: string,
+  signingRequest: SigningRequest,
+  authority: DelegatedAuthority,
+  cardVerifier: CardAuthorizationVerifier,
+): Promise<AuthorizedSigningRequest> {
+  // 1-2. Shared with `authorizeRequest`.
+  assertPresenceAndPairingExpiry(pairing, authorPubkey, presenceList);
+
+  // 3a. The credential must exist. A subject with no credential cannot sign — the
+  // correct fail-closed state after phase 1 of the two-phase write (§3.3).
+  if (authority.credential === null) {
+    refuseDelegated(
+      'authority-credential-absent',
+      'Authorization failed: no authority credential is held for this subject',
+    );
+  }
+
+  // 3b. Strict parse: every member present, no member outside the closed set,
+  // every grammar, the three cross-member invariants, version agreement.
+  let parsed: ParsedCredential;
+  try {
+    parsed = parseCredential(authority.credential);
+  } catch {
+    // The parser's own detail is not echoed: it names members and rules, and the
+    // typed reason is what the caller acts on.
+    refuseDelegated(
+      'authority-credential-malformed',
+      'Authorization failed: the authority credential does not parse',
+    );
+  }
+  const credential = parsed.credential;
+
+  // 3c. The credential must authorise the subject the caller claims.
+  if (credential.subject_pubkey !== authority.signing_subject_pubkey) {
+    refuseDelegated(
+      'authority-credential-subject-mismatch',
+      'Authorization failed: the credential authorises a different subject',
+    );
+  }
+
+  // 3d. The window and the two death dates.
+  const now = Date.now();
+  const notAfterMs = Date.parse(credential.not_after);
+  if (!Number.isFinite(notAfterMs)) {
+    // SEC-008: an unparseable date is EXPIRED, never a pass. (Absence is caught
+    // by 3b: the member is required and a non-string is outside its grammar.)
+    refuseDelegated(
+      'authority-credential-expired',
+      'Authorization failed: not_after cannot be read, so the credential is treated as expired (SEC-008)',
+    );
+  }
+  const issuedAtMs = Date.parse(credential.issued_at);
+  if (!Number.isFinite(issuedAtMs)) {
+    refuseDelegated(
+      'authority-credential-malformed',
+      'Authorization failed: issued_at cannot be read',
+    );
+  }
+  if (notAfterMs > issuedAtMs + AUTHORITY_WINDOW_MS) {
+    refuseDelegated(
+      'authority-credential-malformed',
+      'Authorization failed: not_after is later than issued_at + W',
+    );
+  }
+  if (credential.binding_expires_at !== null) {
+    const bindingExpiresMs = Date.parse(credential.binding_expires_at);
+    if (Number.isFinite(bindingExpiresMs) && notAfterMs > bindingExpiresMs) {
+      refuseDelegated(
+        'authority-credential-malformed',
+        'Authorization failed: not_after is later than the binding death date',
+      );
+    }
+    // 3f. SEC-008 applied to the binding: unparseable or past is expired.
+    if (!Number.isFinite(bindingExpiresMs) || bindingExpiresMs < now) {
+      refuseDelegated(
+        'expired-binding',
+        'Authorization failed: the identity binding has expired',
+      );
+    }
+  }
+  if (credential.deleg_expires_at !== null) {
+    const delegExpiresMs = Date.parse(credential.deleg_expires_at);
+    if (Number.isFinite(delegExpiresMs) && notAfterMs > delegExpiresMs) {
+      refuseDelegated(
+        'authority-credential-malformed',
+        'Authorization failed: not_after is later than the delegation death date',
+      );
+    }
+    // 3i. SEC-008 applied to the delegation: unparseable or past is expired.
+    if (!Number.isFinite(delegExpiresMs) || delegExpiresMs < now) {
+      refuseDelegated(
+        'expired-delegation',
+        'Authorization failed: the delegated authority has expired',
+      );
+    }
+  }
+  if (now > notAfterMs) {
+    refuseDelegated(
+      'authority-credential-expired',
+      'Authorization failed: the authority credential has expired',
+    );
+  }
+
+  // 3e. The status the issuer saw, checked for liveness while the window holds.
+  if (credential.binding_status !== 'active') {
+    refuseDelegated(
+      'binding-not-active',
+      'Authorization failed: the identity binding is not active',
+    );
+  }
+
+  // 3g. A binding-half credential is an authority statement only: it cannot sign.
+  if (credential.deleg_ref === null) {
+    refuseDelegated(
+      'delegation-absent',
+      'Authorization failed: the credential carries no delegation, so it cannot sign',
+    );
+  }
+
+  // 3h.
+  if (credential.deleg_status !== 'active') {
+    refuseDelegated(
+      'delegation-not-active',
+      'Authorization failed: the delegated authority is not active',
+    );
+  }
+
+  // 3j. Only a signing method. Bare `sign_event` is not accepted, matching the
+  // pairing's own declaration convention (`types.ts:124-132`).
+  if (requestedMethod !== 'sign_event' && !requestedMethod.startsWith('sign_event:')) {
+    refuseDelegated(
+      'method-not-signable',
+      'Authorization failed: the requested method is not a signing method',
+    );
+  }
+
+  // 3k. The kind must be delegated. The null case is unreachable after 3b (the
+  // delegation quartet is all-or-none) and is refused here as well — NEVER
+  // skipped by optional chaining (`13` §6.2).
+  const allowedKinds = credential.deleg_allowed_kinds;
+  if (allowedKinds === null || !allowedKinds.includes(signingRequest.kind)) {
+    refuseDelegated(
+      'kind-not-delegated',
+      `Authorization failed: kind ${signingRequest.kind} is not delegated to this subject`,
+    );
+  }
+
+  // 3l. The cryptographic rung. `issuer-bound` is required because 3g has already
+  // refused a binding-half credential: a delegation credential with no issuer
+  // signature proves nothing about the delegation (K5).
+  const verdict = verifyCredential(parsed, {
+    requiredAuthorisation: 'issuer-bound',
+    now,
+  });
+  if (!verdict.ok) {
+    if (verdict.reason === 'authority-credential-below-required') {
+      refuseDelegated(
+        'authority-credential-below-required',
+        'Authorization failed: the credential proves less than issuer-bound',
+      );
+    }
+    if (verdict.reason === 'authority-credential-expired') {
+      refuseDelegated(
+        'authority-credential-expired',
+        'Authorization failed: the authority credential has expired',
+      );
+    }
+    refuseDelegated(
+      'authority-credential-malformed',
+      'Authorization failed: the authority credential failed verification',
+    );
+  }
+
+  // 3m-3o. The pairing's declared scope, strictly.
+  checkPairingScopeStrict(pairing, requestedMethod, signingRequest.kind);
+
+  // 3p. The card arm is not optional (`09` §7.12.2: this function is the Tier 2
+  // predicate; a Tier 1 signing act must not be routed through it).
+  if (authority.card_authorization === null) {
+    throw new Nip46PresenceError(
+      'card-authorization-absent',
+      'Authorization failed: no card authorisation was presented',
+    );
+  }
+
+  // 3q. The token's shape, before the verifier spends the tap.
+  if (!OPERATION_TOKEN_SHAPE.test(authority.card_authorization.operation_token)) {
+    throw new Nip46PresenceError(
+      'card-authorization-mismatch',
+      'Authorization failed: the operation token is not 64 lowercase hex characters',
+    );
+  }
+
+  // 3r. The verified tap. The verifier rebuilds the payload from the request and
+  // the subject, so a token minted for another event, kind, subject or tap cannot
+  // match; its reason is reported verbatim.
+  const card = await cardVerifier.verify({
+    card_authorization: authority.card_authorization,
+    signing_request: signingRequest,
+    subject_pubkey: authority.signing_subject_pubkey,
+  });
+  if (!card.ok) {
+    throw new Nip46PresenceError(card.reason, 'Authorization failed: the card arm refused');
+  }
+
+  // The branded result (C-G2c-5). The signing step reads `signing_request` and
+  // `subject_pubkey` from here and derives the event id itself; it must not read
+  // the caller's locals, or a caller could verify A and sign B.
+  return {
+    authorized: true,
+    signing_request: signingRequest,
+    subject_pubkey: authority.signing_subject_pubkey,
+  } as AuthorizedSigningRequest;
 }
 
 // ---------------------------------------------------------------------------

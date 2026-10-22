@@ -71,9 +71,9 @@ export class CanonicalisationError extends Error {
  * five tags in this file. Their payload member sets are built by their own work
  * packages: the credential work package implements `authority-credential`
  * (§8.5, twenty-seven members) and `authority-commitment` (§3.2 as patched,
- * twelve members); `card-authz` remains unimplemented because the card
- * authorisation gate is a separate work package. {@link canonicalJson} accepts
- * only the implemented domains by type.
+ * twelve members); the card authorisation work package implements `card-authz`
+ * (§7.3, seven members). {@link canonicalJson} accepts only the implemented
+ * domains by type.
  */
 export const DOMAIN_NAMES = Object.freeze([
   'spawn-row',
@@ -91,13 +91,21 @@ export type SpawnDomain = Extract<DomainName, 'spawn-row' | 'spawn-spec'>;
 /**
  * The two authority domains, whose payload member sets the credential work
  * package builds (§11.2 places all five tags here; §8.5 and §3.2 publish the
- * member sets). `card-authz` remains unimplemented: it belongs to the card
- * authorisation gate and is not part of this slice.
+ * member sets).
  */
 export type AuthorityDomain = Extract<DomainName, 'authority-credential' | 'authority-commitment'>;
 
+/**
+ * The card authorisation domain, whose seven-member payload §7.3 publishes and
+ * the card authorisation gate builds. It lives here, and not in
+ * `nfc/card-authorization`, because §11.2 makes this file "the only file in the
+ * tree that may stringify a hashed payload" — a second canonicaliser is design
+ * risk 1 (§15) and is not introduced.
+ */
+export type CardAuthzDomain = Extract<DomainName, 'card-authz'>;
+
 /** Every domain that has an implemented payload schema. */
-export type HashedDomain = SpawnDomain | AuthorityDomain;
+export type HashedDomain = SpawnDomain | AuthorityDomain | CardAuthzDomain;
 
 /**
  * `domain_tag(name, version) = ascii("satnam:" + name + ":" + decimal(version)) || 0x00`
@@ -509,6 +517,45 @@ export interface AuthorityCommitmentPayload {
 }
 
 // ---------------------------------------------------------------------------
+// 6d. The card authorisation payload — seven members (design §7.3)
+// ---------------------------------------------------------------------------
+
+/**
+ * `card_authz_payload`, exactly the seven members of §7.3, alphabetical.
+ *
+ * The payload is built by the **gate**, from values it has itself derived or
+ * parsed — never from a caller-supplied digest. That is the difference between
+ * binding a token to an event and binding it to a claim about an event:
+ *
+ *   - `card_uid` and `sun_counter` bind the token to *this tap*, so a token
+ *     captured from one ceremony cannot be paired with a different SUN message;
+ *   - `event_hash` is the NIP-01 id the gate computes from the signing request,
+ *     so the token cannot be replayed onto another event;
+ *   - `subject_pubkey` stops a device holding several sub-keys from reusing a
+ *     token minted for one subject on another;
+ *   - `operation` and `token_version` are the dispatch and version members.
+ *
+ * The domain tag (`card-authz`) is the separator that stops a payment token and
+ * a signing token over coincidentally identical JSON from being interchangeable.
+ */
+export interface CardAuthzPayload {
+  /** Lowercase hex, 8..16 characters, parsed from the SUN message (never `vault:`). */
+  readonly card_uid: string;
+  /** The NIP-01 event id the gate computed from the signing request. */
+  readonly event_hash: string;
+  /** The signing request's kind. */
+  readonly kind: number;
+  /** The only operation this domain carries in v1. */
+  readonly operation: 'sign_event';
+  /** The key that will sign. */
+  readonly subject_pubkey: string;
+  /** The SDM read counter, parsed from the SUN message. */
+  readonly sun_counter: number;
+  /** Must equal the `card-authz` tag version (§8.2). */
+  readonly token_version: number;
+}
+
+// ---------------------------------------------------------------------------
 // 7. The closed member sets
 // ---------------------------------------------------------------------------
 
@@ -615,6 +662,21 @@ const AUTHORITY_COMMITMENT_RULES: Record<keyof AuthorityCommitmentPayload, Membe
 };
 
 /**
+ * The seven rules of the card authorisation payload (§7.3). No member is
+ * nullable: a value is either present and inside its grammar, or the token
+ * cannot be built and the gate refuses.
+ */
+const CARD_AUTHZ_RULES: Record<keyof CardAuthzPayload, MemberRule> = {
+  card_uid: { kind: 'card-uid', nullable: false },
+  event_hash: { kind: 'hex64', nullable: false },
+  kind: { kind: 'int', nullable: false },
+  operation: { kind: 'enum', nullable: false, values: ['sign_event'] },
+  subject_pubkey: { kind: 'hex64', nullable: false },
+  sun_counter: { kind: 'int', nullable: false },
+  token_version: { kind: 'int', nullable: false },
+};
+
+/**
  * Ascending by UTF-16 code unit (§8.3 rule 3). Declared rather than relying on
  * `Array.prototype.sort`'s default, so the ordering rule is visible in the code
  * that depends on it.
@@ -657,6 +719,11 @@ export const AUTHORITY_CREDENTIAL_KEYS: readonly string[] = Object.freeze(
 /** The twelve commitment keys, in canonical emission order (§3.2 as patched). */
 export const AUTHORITY_COMMITMENT_KEYS: readonly string[] = Object.freeze(
   Object.keys(AUTHORITY_COMMITMENT_RULES).sort(compareCodeUnits),
+);
+
+/** The seven card authorisation keys, in canonical emission order (§7.3). */
+export const CARD_AUTHZ_KEYS: readonly string[] = Object.freeze(
+  Object.keys(CARD_AUTHZ_RULES).sort(compareCodeUnits),
 );
 
 // ---------------------------------------------------------------------------
@@ -838,6 +905,11 @@ const SCHEMAS: Readonly<Record<HashedDomain, DomainSchema>> = {
     keys: AUTHORITY_COMMITMENT_KEYS,
     versionMember: 'commit_version',
     crossMember: assertDelegationQuartet,
+  },
+  'card-authz': {
+    rules: CARD_AUTHZ_RULES,
+    keys: CARD_AUTHZ_KEYS,
+    versionMember: 'token_version',
   },
 };
 

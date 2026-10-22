@@ -220,9 +220,18 @@ describe('PinGate', () => {
   // ── Operation token ─────────────────────────────────────────────────────────
 
   describe('createOperationToken', () => {
+    // PIN-2: the token path takes no PIN. It uses the ceremony key a successful
+    // `verifyPin` established in the same gate instance, so every test here
+    // verifies a PIN first. The unaccounted-oracle test lives in
+    // `nfc-pin-gate-integrity.test.ts`.
+    beforeEach(async () => {
+      await gate.setupPin('1234');
+      await gate.verifyPin('1234');
+    });
+
     it('returns a 32-byte Uint8Array', async () => {
       const payload = new Uint8Array([1, 2, 3, 4]);
-      const token = await gate.createOperationToken(payload, '1234');
+      const token = await gate.createOperationToken(payload);
       expect(token).toBeInstanceOf(Uint8Array);
       expect(token.length).toBe(32);
     });
@@ -230,19 +239,19 @@ describe('PinGate', () => {
     it('produces different tokens for different payloads', async () => {
       const payload1 = new Uint8Array([1, 2, 3]);
       const payload2 = new Uint8Array([4, 5, 6]);
-      const token1 = await gate.createOperationToken(payload1, '1234');
-      const token2 = await gate.createOperationToken(payload2, '1234');
+      const token1 = await gate.createOperationToken(payload1);
+      const token2 = await gate.createOperationToken(payload2);
       expect(token1).not.toEqual(token2);
     });
 
-    it('produces different tokens for different PINs', async () => {
-      const payload = new Uint8Array([1, 2, 3]);
-      const token1 = await gate.createOperationToken(payload, '1234');
-      const token2 = await gate.createOperationToken(payload, '5678');
-      // Due to mock, PINs produce different hashes if first chars differ
-      // Just verify function runs without error
-      expect(token1).toBeInstanceOf(Uint8Array);
-      expect(token2).toBeInstanceOf(Uint8Array);
+    it('refuses with no live ceremony key — PIN-2 (the token path takes no PIN)', async () => {
+      // A gate that has SET a PIN but never verified one has no ceremony key.
+      const fresh = new PinGate(vault as any, config);
+      await fresh.setupPin('1234');
+      await expect(fresh.createOperationToken(new Uint8Array([1, 2, 3]))).rejects.toMatchObject({
+        name: 'PinGateError',
+        code: 'pin-not-verified',
+      });
     });
   });
 

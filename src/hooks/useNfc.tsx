@@ -74,7 +74,13 @@ interface UseNfcReturn {
   pinGateState: PinGateState;
   setupPin: (cardUid: string, pin: string) => Promise<void>;
   verifyPin: (cardUid: string, pin: string) => Promise<boolean>;
-  createOperationToken: (cardUid: string, operationPayload: Uint8Array, pin: string) => Promise<Uint8Array>;
+  /**
+   * Mint a PIN-bound operation token. PIN-2: no PIN argument — the gate uses the
+   * live ceremony key established by a successful `verifyPin` on the same uid in
+   * this gate instance, so `verifyPin` must be called first. With no live key the
+   * gate refuses `pin-not-verified`.
+   */
+  createOperationToken: (cardUid: string, operationPayload: Uint8Array) => Promise<Uint8Array>;
   hasPinSetup: (cardUid: string) => Promise<boolean>;
 
   // Proof of Life — mutual contact exchange ceremony
@@ -176,8 +182,13 @@ export function useNfc(options: UseNfcOptions = {}): UseNfcReturn {
 
   const _getPolService = useCallback((): ProofOfLifeService | null => {
     if (!vault) return null;
+    // C-G2c-6 (`13` §8.2): with no cardUid there is no card, so there is no PIN
+    // gate to build. The former `'default'` placeholder matched neither closed
+    // uid grammar (PIN-6) and would now be refused as `pin-uid-invalid`; returning
+    // null states the absence instead of constructing a gate that cannot work.
+    if (!cardUid) return null;
     if (!polServiceRef.current) {
-      const gate = _getPinGate(cardUid ?? 'default');
+      const gate = _getPinGate(cardUid);
       if (!gate) return null;
       polServiceRef.current = new ProofOfLifeService(vault, gate);
     }
@@ -235,11 +246,14 @@ export function useNfc(options: UseNfcOptions = {}): UseNfcReturn {
   const createOperationToken = useCallback(async (
     uid: string,
     operationPayload: Uint8Array,
-    pin: string,
   ): Promise<Uint8Array> => {
     const gate = _getPinGate(uid);
     if (!gate) throw new Error('Vault not available');
-    return gate.createOperationToken(operationPayload, pin);
+    // PIN-2: the gate takes no PIN here. A successful `verifyPin` on this same
+    // uid must have established the ceremony key first, or the gate refuses
+    // `pin-not-verified` — which is the point: the token path is no longer an
+    // unaccounted guessing oracle.
+    return gate.createOperationToken(operationPayload);
   }, [_getPinGate]);
 
   const hasPinSetup = useCallback(async (uid: string): Promise<boolean> => {

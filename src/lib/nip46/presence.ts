@@ -62,12 +62,77 @@ export const DEFAULT_PRESENCE_TIMEOUT_MS = 30_000;
 // Errors
 // ---------------------------------------------------------------------------
 
-/** Typed error for presence-layer failures. Messages name fields, never echo values. */
+/**
+ * Typed error for presence-layer failures. Messages name fields, never echo values.
+ *
+ * The nineteen codes below are the delegated-authority path's typed refusals
+ * (`09-design-final-engineering-lead.md` §7.7). They are added to **both**
+ * spellings of the union — the field here and the constructor parameter below —
+ * because a one-site edit compiles in one place and fails in the other. The class
+ * stays `Nip46PresenceError`: renaming it would touch five files and every test
+ * for no security benefit.
+ *
+ * `invalid-client-pubkey` remains the module's general authorisation code for the
+ * two pre-existing pairing-scope checks (method, per-kind allowlist), exactly as
+ * before. The card verifier's four reasons arrive here verbatim from
+ * `CardAuthorizationFailure` (§7.6 3r) — two vocabularies for two layers, mapped
+ * in one place.
+ *
+ * The PIN gate's own failures are NOT in this union: `pin-not-verified`,
+ * `pin-state-unreadable` and `pin-uid-invalid` are raised at the gate and every
+ * one of them is mapped by the card verifier to `card-verifier-unavailable`.
+ */
 export class Nip46PresenceError extends Error {
-  readonly code: 'invalid-client-pubkey' | 'malformed-presence-entry' | 'expired-pairing';
+  readonly code:
+    | 'invalid-client-pubkey'
+    | 'malformed-presence-entry'
+    | 'expired-pairing'
+    // --- delegated-authority path: the nineteen typed reasons (§7.7) ---
+    | 'authority-credential-absent'
+    | 'authority-credential-malformed'
+    | 'authority-credential-subject-mismatch'
+    | 'authority-credential-expired'
+    | 'authority-credential-below-required'
+    | 'binding-not-active'
+    | 'expired-binding'
+    | 'delegation-absent'
+    | 'delegation-not-active'
+    | 'expired-delegation'
+    | 'method-not-signable'
+    | 'kind-not-delegated'
+    | 'pairing-scope-undeclared'
+    | 'card-authorization-absent'
+    | 'card-authorization-mismatch'
+    | 'card-sun-invalid'
+    | 'card-counter-stale'
+    | 'card-token-invalid'
+    | 'card-verifier-unavailable';
 
   constructor(
-    code: 'invalid-client-pubkey' | 'malformed-presence-entry' | 'expired-pairing',
+    code:
+      | 'invalid-client-pubkey'
+      | 'malformed-presence-entry'
+      | 'expired-pairing'
+      // --- delegated-authority path: the nineteen typed reasons (§7.7) ---
+      | 'authority-credential-absent'
+      | 'authority-credential-malformed'
+      | 'authority-credential-subject-mismatch'
+      | 'authority-credential-expired'
+      | 'authority-credential-below-required'
+      | 'binding-not-active'
+      | 'expired-binding'
+      | 'delegation-absent'
+      | 'delegation-not-active'
+      | 'expired-delegation'
+      | 'method-not-signable'
+      | 'kind-not-delegated'
+      | 'pairing-scope-undeclared'
+      | 'card-authorization-absent'
+      | 'card-authorization-mismatch'
+      | 'card-sun-invalid'
+      | 'card-counter-stale'
+      | 'card-token-invalid'
+      | 'card-verifier-unavailable',
     message: string,
   ) {
     super(message);
