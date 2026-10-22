@@ -490,6 +490,75 @@ describe('C-1 — an offspring birth carries an expiry, and a missing or empty o
 });
 
 // ---------------------------------------------------------------------------
+// G4 condition 2 — relay_hints validated with the PUBLISHED grammar, pre-insert
+// ---------------------------------------------------------------------------
+
+describe('relay_hints are validated with the published grammar BEFORE the insert (G4 condition 2, SEC-G2-BM-52)', () => {
+  // The grammar is `^wss://[\x21-\x7E]{1,2048}$`, case-sensitive (`09` §8.3), and
+  // the same object the canonicaliser enforces (`RELAY_URL`). Every case below
+  // passed the old lenient `/^wss:\/\/[^\s]+$/i` check, which is exactly why the
+  // refusal has to happen here: after the binding insert, the canonicaliser's
+  // throw became a 500 with an inert suspended row already written.
+  const badHints: Array<[string, string[], RegExp]> = [
+    ['an upper-case scheme', ['WSS://relay.example'], /lowercase scheme/],
+    ['a C0 control character', ['wss://relay.example/\u0001'], /printable ASCII/],
+    ['an over-length hint', [`wss://relay.example/${'a'.repeat(2049)}`], /printable ASCII/],
+    ['a space', ['wss://relay.example/a b'], /printable ASCII/],
+    ['a non-wss scheme', ['ws://relay.example'], /lowercase scheme/],
+  ];
+
+  for (const [label, hints, pattern] of badHints) {
+    it(`refuses ${label} with 400 and leaves no binding row and no birth event`, async () => {
+      const handler = await loadHandler();
+      const state = await installMock({ membership: ACTIVE_GUARDIAN });
+      authAs(ISSUER);
+
+      const result = await handler(makeEvent(bindBody({ relay_hints: hints })), {} as never);
+
+      expect(result?.statusCode).toBe(400);
+      expect(result?.statusCode).not.toBe(500);
+      expect(JSON.parse(result?.body || '{}').error).toMatch(pattern);
+      // The whole point of the condition: the refusal is BEFORE the first write.
+      expect(state.inserts['nostr_identity_bindings']).toBeUndefined();
+      expect(state.inserts['spawn_events']).toBeUndefined();
+      expect(businessWrites(state)).toEqual([]);
+    });
+  }
+
+  it('refuses an over-count array before the insert', async () => {
+    const handler = await loadHandler();
+    const state = await installMock({ membership: ACTIVE_GUARDIAN });
+    authAs(ISSUER);
+
+    const overCount = Array.from({ length: 21 }, (_, i) => `wss://relay-${i}.example`);
+    const result = await handler(makeEvent(bindBody({ relay_hints: overCount })), {} as never);
+
+    expect(result?.statusCode).toBe(400);
+    expect(JSON.parse(result?.body || '{}').error).toMatch(/at most 20 entries/);
+    expect(businessWrites(state)).toEqual([]);
+  });
+
+  it('accepts a well-formed hint, and the value reaches both the binding row and the birth spec', async () => {
+    const handler = await loadHandler();
+    const state = await installMock({ membership: ACTIVE_GUARDIAN });
+    authAs(ISSUER);
+
+    const hint = 'wss://relay.example/path?x=1';
+    const result = await handler(makeEvent(bindBody({ relay_hints: [hint] })), {} as never);
+
+    expect(result?.statusCode).toBe(201);
+    expect(JSON.parse(result?.body || '{}').spawn_row_hash).toMatch(/^[0-9a-f]{64}$/);
+
+    const binding = state.inserts['nostr_identity_bindings']?.[0];
+    expect(binding?.['relay_hints']).toEqual([hint]);
+    // The spec that was HASHED carries the same value: success here is proof the
+    // canonicaliser accepted what the write path accepted.
+    const birth = state.inserts['spawn_events']?.[0];
+    expect((birth?.['spec'] as SpawnSpecPayload).relay_hints).toEqual([hint]);
+  });
+});
+
+// ---------------------------------------------------------------------------
 // The birth response: four proof values + the commitment
 // ---------------------------------------------------------------------------
 
@@ -646,6 +715,132 @@ describe('the four-step birth sequence is safe at every prefix (C9, Q1)', () => 
     expect(JSON.parse(committed?.body || '{}').error).toMatch(/binding-not-active/);
     expect(JSON.parse(committed?.body || '{}').authority_credential).toBeUndefined();
   });
+
+  it('an ACTIVE binding whose GRANT is missing is completed by a matching retry (SEC-G2-BM-54)', async () => {
+    const handler = await loadHandler();
+    // The state: the append and the activation succeeded, then the grant insert
+    // failed. A retry must be able to finish it — otherwise the authority is live
+    // but can never be minted on the binding half (`issuer-not-found`).
+    const state = await installMock({
+      membership: ACTIVE_GUARDIAN,
+      rows: {
+        nostr_identity_bindings: [bindingRow({ status: 'active' })],
+        spawn_events: [birthRow({ seq: 1, bindingId: SUBJECT_BINDING, pubkey: SUBJECT })],
+        // deliberately NO role_grants row
+      },
+      bindingInsertError: {
+        code: '23505',
+        message:
+          'duplicate key value violates unique constraint "nostr_identity_bindings_pubkey_group_id_key"',
+      },
+    });
+    authAs(ISSUER);
+
+    const result = await handler(makeEvent(bindBody()), {} as never);
+
+    expect(result?.statusCode).toBe(201);
+    const body = JSON.parse(result?.body || '{}');
+    expect(body.status).toBe('active');
+    // The proof is exported again, because the bind now completes.
+    expect(body.spawn_seq).toBe(1);
+    expect(body.spawn_row_hash).toMatch(/^[0-9a-f]{64}$/);
+
+    // Exactly one write: the missing grant, with THIS caller as grantor.
+    const grants = state.inserts['role_grants'] ?? [];
+    expect(grants).toHaveLength(1);
+    expect(grants[0]).toMatchObject({
+      group_id: GROUP,
+      subject_pubkey: SUBJECT,
+      role: 'adult',
+      granted_by_pubkey: ISSUER,
+      status: 'active',
+    });
+    // No second birth and no second activation: the retry repairs, never repeats.
+    expect(state.inserts['spawn_events']).toBeUndefined();
+    expect(state.updates).toEqual([]);
+  });
+
+  it('a COMPLETED bind still refuses a repeat with 409 and writes nothing', async () => {
+    const handler = await loadHandler();
+    const state = await installMock({
+      membership: ACTIVE_GUARDIAN,
+      rows: {
+        nostr_identity_bindings: [bindingRow({ status: 'active' })],
+        spawn_events: [birthRow({ seq: 1, bindingId: SUBJECT_BINDING, pubkey: SUBJECT })],
+        role_grants: [
+          {
+            group_id: GROUP,
+            subject_pubkey: SUBJECT,
+            role: 'adult',
+            granted_by_pubkey: ISSUER,
+            status: 'active',
+          },
+        ],
+      },
+      bindingInsertError: {
+        code: '23505',
+        message:
+          'duplicate key value violates unique constraint "nostr_identity_bindings_pubkey_group_id_key"',
+      },
+    });
+    authAs(ISSUER);
+
+    const result = await handler(makeEvent(bindBody()), {} as never);
+
+    // The recovery is narrow by design: active + birth + grant is FINISHED (`05`
+    // §7.3 answers a duplicate that has a birth event with 409), so a repeat is a
+    // conflict rather than an idempotent success.
+    expect(result?.statusCode).toBe(409);
+    expect(JSON.parse(result?.body || '{}').error).toMatch(/already bound in this group/);
+    expect(state.inserts['spawn_events']).toBeUndefined();
+    expect(state.inserts['role_grants']).toBeUndefined();
+    expect(state.updates).toEqual([]);
+  });
+
+  it('a PROOF failure after activation leaves live authority and returns the NAMED recovery (SEC-G2-BM-51)', async () => {
+    const handler = await loadHandler();
+    // A chain that cannot verify: the seeded row's `row_hash` does not match its
+    // own committed bytes, so `exportBirthProof` refuses — exactly the failure the
+    // finding describes, injected at the read rather than at a database error.
+    const brokenRow = {
+      ...birthRow({
+        seq: 1,
+        bindingId: 'a0000000-0000-4000-8000-000000000099',
+        pubkey: OTHER_SUBJECT,
+      }),
+      row_hash: 'f'.repeat(64),
+    };
+    const state = await installMock({
+      membership: ACTIVE_GUARDIAN,
+      rows: { spawn_events: [brokenRow] },
+    });
+    authAs(ISSUER);
+
+    const result = await handler(makeEvent(bindBody()), {} as never);
+
+    expect(result?.statusCode).toBe(500);
+    const body = JSON.parse(result?.body || '{}');
+    expect(body.error).toMatch(/spawn-proof-unavailable/);
+    expect(body.binding_id).toBe(SUBJECT_BINDING);
+    expect(body.spawn_seq).toBe(2);
+
+    // THE STATE THE FINDING DESCRIBES, asserted rather than described: the birth
+    // was appended, the binding was activated and the grant was written, so the
+    // authority is LIVE while the four values were not exported.
+    expect(state.inserts['spawn_events']).toHaveLength(1);
+    expect(state.updates.some((u) => u.table === 'nostr_identity_bindings')).toBe(true);
+    expect(state.rows['nostr_identity_bindings']?.[0]?.['status']).toBe('active');
+    expect(state.inserts['role_grants']).toHaveLength(1);
+
+    // The recovery is NAMED in the response, so the caller is never left with a
+    // bare 500: it names the verifier to use, forbids hand-assembly, and says what
+    // a refusal from that verifier means.
+    expect(body.recovery).toMatch(/exportBirthProof\(rows, spawn_seq\)/);
+    expect(body.recovery).toMatch(/Do not assemble the values by hand/);
+    expect(body.recovery).toMatch(/integrity fault/);
+    // No hash and no row content leaks through the refusal.
+    expect(JSON.stringify(body)).not.toMatch(/[0-9a-f]{64}/);
+  });
 });
 
 // ---------------------------------------------------------------------------
@@ -713,6 +908,29 @@ describe('bot_delegate refuses a dead delegatee before any write (C5)', () => {
     expect(state.inserts['delegated_authority']).toBeUndefined();
   });
 
+  it('refuses an upper-case wss scheme in relay_url — the published grammar is case-sensitive', async () => {
+    const handler = await loadHandler();
+    const state = await installMock({
+      membership: ACTIVE_GUARDIAN,
+      rows: {
+        nostr_identity_bindings: [bindingRow()],
+        spawn_events: [birthRow({ seq: 1, bindingId: SUBJECT_BINDING, pubkey: SUBJECT })],
+      },
+    });
+    authAs(ISSUER);
+
+    // The old `/i` check admitted this and the database's `da_relay_url_wss`
+    // CHECK (`010:242-243`) then refused it. The write path now refuses it first.
+    const result = await handler(
+      makeEvent(delegateBody({ relay_url: 'WSS://relay.example' })),
+      {} as never,
+    );
+
+    expect(result?.statusCode).toBe(400);
+    expect(JSON.parse(result?.body || '{}').error).toMatch(/lowercase scheme/);
+    expect(supersedeCalls(state)).toEqual([]);
+  });
+
   it('requires replacement_reason when an active delegation exists', async () => {
     const handler = await loadHandler();
     await installMock({
@@ -757,8 +975,8 @@ describe('bot_delegate refuses a dead delegatee before any write (C5)', () => {
 // bot_authorize — prepare is a read
 // ---------------------------------------------------------------------------
 
-describe('bot_authorize prepare is a READ plus a signature, and writes nothing', () => {
-  it('returns the commitment and the digest, writes no row and records no rate-limit event', async () => {
+describe('bot_authorize prepare writes no AUTHORITY state (the per-request preamble writes still occur)', () => {
+  it('returns the commitment and the digest: no authority write, no bot-action budget record, no credential', async () => {
     const handler = await loadHandler();
     const state = await installMock({
       membership: ACTIVE_GUARDIAN,
@@ -781,10 +999,29 @@ describe('bot_authorize prepare is a READ plus a signature, and writes nothing',
     expect(body.commitment['deleg_ref']).toBe(DELEGATION_ID);
     expect(body.commitment['deleg_allowed_kinds']).toEqual([1, 4, 42]);
 
-    // NOTHING was written: no credential, no rate-limit record, no row.
+    // THE PRECISE CLAIM (G4 condition 3, SEC-G2-BM-53): prepare writes no AUTHORITY
+    // state, records no bot-action budget and mints no credential. It is NOT true
+    // that prepare causes no database write at all — every authenticated request to
+    // this function first consumes the shared IP-tier counter and inserts its NIP-98
+    // replay row. Both halves are asserted here so the test states the exact
+    // property rather than the broad one the old title carried.
     expect(body.authority_credential).toBeUndefined();
     expect(businessWrites(state)).toEqual([]);
     expect(state.updates).toEqual([]);
+
+    // (i) No bot-action budget row. The pre-check ran (otherwise prepare would
+    // escape the limit) and consumed nothing.
+    const botBudgetRows = (state.inserts['rate_limits'] ?? []).filter(
+      (row) => row['endpoint'] === 'register-identity:bot',
+    );
+    expect(botBudgetRows).toEqual([]);
+
+    // (ii) The two preamble writes of an authenticated request DO occur. The shared
+    // IP counter is one `increment_rate_limit` RPC — an INSERT ... ON CONFLICT DO
+    // UPDATE in production (migration 007) — so the call is the evidence a unit test
+    // can take; the NIP-98 replay row is a real insert the double records.
+    expect(state.rpcCalls.some((call) => call.fn === 'increment_rate_limit')).toBe(true);
+    expect(state.inserts['nip98_seen_events']).toHaveLength(1);
   });
 
   it('refuses a caller who is not an active guardian or steward, with no row content', async () => {

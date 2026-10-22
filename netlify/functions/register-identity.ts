@@ -33,7 +33,7 @@ import {
   exportBirthProof,
 } from '../../src/lib/bots/spawn-log';
 import type { BirthProof, SpawnEventRow, SpawnSpecPayload } from '../../src/lib/bots/spawn-log';
-import { renderTimestamp } from '../../src/lib/canonical/json';
+import { RELAY_URL, renderTimestamp } from '../../src/lib/canonical/json';
 import {
   AUTHORITY_WINDOW_MS,
   buildCommitment,
@@ -318,6 +318,14 @@ const UUID_REGEX = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12
 const HEX64_REGEX = /^[0-9a-f]{64}$/;
 /** A BIP-340 signature as lowercase hex — the 128-hex `signatures` grammar (§8.3). */
 const HEX128_REGEX = /^[0-9a-f]{128}$/;
+/**
+ * The maximum number of `relay_hints` entries a birth may carry (G4 condition 2,
+ * SEC-G2-BM-52). The design publishes a grammar for EACH entry but no array bound;
+ * this is a write-path payload bound, not a hashed grammar, and it is named here
+ * so an operator can see the number rather than infer it. Twenty is far above any
+ * real `nprofile` hint set and bounds the canonical payload the row must carry.
+ */
+const MAX_RELAY_HINTS = 20;
 const BOT_CUSTODY_MODES = new Set(['remote_signer', 'local_signer', 'nip07']);
 const BOT_ROLES = new Set(['adult', 'offspring']);
 const SCHEMA_ROLES = new Set(['guardian', 'steward', 'adult', 'offspring']);
@@ -673,6 +681,36 @@ async function resolveBindingIssuer(
   return distinct[0] as string;
 }
 
+/**
+ * The `status` of every `role_grants` row for this subject in this group. At most
+ * two rows can exist, because `UNIQUE (group_id, subject_pubkey, role)` (`010:290`)
+ * permits one per role.
+ *
+ * Used by the completion path to tell three states apart that the binding row
+ * alone cannot: a FINISHED bind (an active grant exists), the one post-activation
+ * prefix a retry may repair (no grant row at all — SEC-G2-BM-54), and a grant that
+ * exists but is not active (a retry must refuse rather than report a repair it did
+ * not perform).
+ */
+async function readRoleGrantStatuses(
+  supabase: SupabaseClient<any>,
+  groupId: string,
+  subjectPubkey: string,
+): Promise<string[]> {
+  const { data, error } = await supabase
+    .from('role_grants')
+    .select('status')
+    .eq('group_id', groupId)
+    .eq('subject_pubkey', subjectPubkey);
+  if (error) {
+    console.error('[register-identity] DB error (role grant lookup):', error.message);
+    refuse(500, 'grant-read-failed', 'Internal server error');
+  }
+  return ((data ?? []) as Array<{ status?: unknown }>)
+    .map((row) => row.status)
+    .filter((value): value is string => typeof value === 'string');
+}
+
 // ----------------------------------------------------------------------------
 // Spawn append protocol and proof export
 //
@@ -1002,17 +1040,11 @@ async function completeBindingDraft(
   }
   const stored = asBindingRow(data);
 
-  if (stored.status === 'active') {
-    refuse(409, 'binding-conflict', 'This pubkey is already bound in this group');
-  }
-  if (stored.status !== 'suspended') {
-    refuse(
-      409,
-      'binding-conflict',
-      `an existing ${stored.status} binding for this pubkey cannot be completed`,
-    );
-  }
-
+  // The five-field comparison of C9 (`05` §7.3). It runs for EVERY stored row,
+  // including an active one: repairing a post-activation prefix below must not be
+  // a way to "complete" a binding with parameters nobody requested. `birth_depth`
+  // is included because it is derived from the parent row: a draft whose depth no
+  // longer agrees with its parent is not the same birth.
   const storedValues: Record<string, string> = {
     role: stored.role,
     parent_binding_id: stored.parent_binding_id ?? '',
@@ -1030,10 +1062,57 @@ async function completeBindingDraft(
   const mismatched = BINDING_DRAFT_FIELDS.filter(
     (field) => storedValues[field] !== requestValues[field],
   );
+
+  if (stored.status === 'active') {
+    // A COMPLETED bind is still a conflict, and so is a matching retry with
+    // different parameters. Two states are handled explicitly rather than left
+    // for somebody to discover (SEC-G2-BM-54, Q1's remaining prefix):
+    //
+    //   (c) active + birth + NO active grant — the grant insert failed after the
+    //       activation. This retry repairs it: the shared grant insert below is
+    //       idempotent and writes the missing row, with THIS caller as grantor.
+    //   (d) active + birth + an active grant — the bind is finished, and a repeat
+    //       is a conflict. `05` §7.3 answers a duplicate that has a birth event
+    //       with 409; a proof export that failed after such a bind is recovered by
+    //       the operator procedure named in the 500 body (`spawn-proof-unavailable`)
+    //       and in `20-birth-sequence-order-wpf.md`, never by re-running the bind.
+    if (mismatched.length > 0) {
+      refuse(409, 'binding-conflict', 'This pubkey is already bound in this group');
+    }
+    const existingBirth = await loadBirthRow(supabase, input.groupId, stored.id);
+    if (existingBirth === null) {
+      // Active without a birth is unreachable through this sequence — activation
+      // follows a successful append in both paths. Fail closed rather than write a
+      // grant for a row the chain does not record.
+      refuse(409, 'binding-conflict', 'This pubkey is already bound in this group');
+    }
+    const grantStatuses = await readRoleGrantStatuses(supabase, input.groupId, input.subjectPubkey);
+    if (grantStatuses.includes('active')) {
+      refuse(409, 'binding-conflict', 'This pubkey is already bound in this group');
+    }
+    if (grantStatuses.length > 0) {
+      // A grant row exists but none is active. Reactivating authority is an
+      // operator action, never a side effect of retrying a bind.
+      refuse(
+        409,
+        'grant-not-active',
+        `the role grant for this subject is ${grantStatuses.join(
+          ', ',
+        )}, so the interrupted birth cannot be completed by a retry; an operator must reactivate the grant`,
+      );
+    }
+    return { binding: stored, birth: existingBirth };
+  }
+
+  if (stored.status !== 'suspended') {
+    refuse(
+      409,
+      'binding-conflict',
+      `an existing ${stored.status} binding for this pubkey cannot be completed`,
+    );
+  }
+
   if (mismatched.length > 0) {
-    // The five-field comparison of C9. `birth_depth` is included because it is
-    // derived from the parent row: a draft whose depth no longer agrees with its
-    // parent is not the same birth.
     refuse(
       409,
       'binding-draft-mismatch',
@@ -1677,9 +1756,34 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
       if (bb.nprofile && /nsec1/i.test(bb.nprofile)) {
         return errorResponse(400, 'nprofile must not contain an nsec1 key', requestOrigin);
       }
+      // G4 condition 2 (SEC-G2-BM-52). This check used the lenient client pattern
+      // `/^wss:\/\/[^\s]+$/i`, which admitted two values the write path cannot
+      // store: a hint with a C0 control character or over 2048 characters passed
+      // here, the binding row was inserted, and `computeSpecHash` then threw inside
+      // `appendSpawnEvent` — a 500 AFTER a write; and an upper-case `WSS://` hint
+      // passed here but was refused by the database's case-sensitive `^wss://`
+      // CHECK (`010:178`), so the insert itself failed and the caller saw a 500.
+      // The validation now uses the hasher's OWN published grammar object
+      // (`RELAY_URL`, `src/lib/canonical/json.ts` §8.3), before any read or write,
+      // so both classes are a typed 400 that leaves no row and no birth event.
       if (bb.relay_hints !== undefined) {
-        if (!Array.isArray(bb.relay_hints) || !bb.relay_hints.every((h) => typeof h === 'string' && /^wss:\/\/[^\s]+$/i.test(h))) {
-          return errorResponse(400, 'relay_hints must all be wss:// urls', requestOrigin);
+        if (!Array.isArray(bb.relay_hints)) {
+          return errorResponse(400, 'relay_hints must be an array of wss:// relay URLs', requestOrigin);
+        }
+        if (bb.relay_hints.length > MAX_RELAY_HINTS) {
+          return errorResponse(
+            400,
+            `relay_hints must contain at most ${MAX_RELAY_HINTS} entries`,
+            requestOrigin,
+          );
+        }
+        const badHint = bb.relay_hints.some((h) => typeof h !== 'string' || !RELAY_URL.test(h));
+        if (badHint) {
+          return errorResponse(
+            400,
+            'relay_hints must all be wss:// relay URLs of printable ASCII, 1–2048 characters each, with a lowercase scheme',
+            requestOrigin,
+          );
         }
       }
 
@@ -1876,7 +1980,48 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
       }
 
       // ── The four proof values, exported only from a chain that verifies ──
-      const proof = await readBirthProof(supabase, bb.group_id, birth.seq);
+      //
+      // SEC-G2-BM-51 / G4 condition 1. The proof read is LAST in this sequence —
+      // after the append, the activation and the grant — so a failure here leaves
+      // LIVE AUTHORITY (an active binding, a birth row and a grant) with the four
+      // values unexported. That state is deliberately NOT repaired by re-running
+      // the bind: `05` §7.3 answers a duplicate that has a birth event with 409,
+      // and turning that refusal into a success would invent authority behaviour
+      // the design does not have. The recovery is therefore NAMED — in the response
+      // the caller receives, in this comment, and in
+      // `20-birth-sequence-order-wpf.md`: re-export the four values from the group
+      // chain with `exportBirthProof`; never assemble them by hand, and treat a
+      // refusal from that verifier as a chain-integrity fault rather than a retry.
+      let proof: BirthProof;
+      try {
+        proof = await readBirthProof(supabase, bb.group_id, birth.seq);
+      } catch (proofError) {
+        if (!(proofError instanceof AuthorityWriteRefusal)) throw proofError;
+        // Metadata only: the binding id and the seq name the state an operator
+        // must act on. No hash, no row content and no key material is logged.
+        console.error('[register-identity] birth recorded but proof not exportable', {
+          code: proofError.code,
+          binding_id: bindingId,
+          spawn_seq: birth.seq,
+        });
+        return {
+          statusCode: 500,
+          headers: {
+            ...corsHeaders(requestOrigin),
+            'Content-Type': 'application/json',
+            'Cache-Control': 'no-store',
+          },
+          body: JSON.stringify({
+            success: false,
+            error:
+              'spawn-proof-unavailable: the birth is recorded and the binding is active, but the group spawn chain could not be read and verified, so the four proof values (spawn_seq, spawn_row_hash, parent_row_hash, genesis_row_hash) were not exported',
+            binding_id: bindingId,
+            spawn_seq: birth.seq,
+            recovery:
+              "Re-export the four values without another write: read the group's spawn_events rows in seq order with the service-role key and verify them with exportBirthProof(rows, spawn_seq) from src/lib/bots/spawn-log.ts. Do not assemble the values by hand; if that verifier refuses, the chain has an integrity fault and must be investigated before a proof can be exported.",
+          }),
+        };
+      }
 
       // ── Phase 1 of the two-phase write: the commitment, NOT the credential ─
       // `issued_at` is fixed HERE because the issuer signs it and phase 2 may not
@@ -1994,8 +2139,16 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
       const expiresAt = delegationExpiry.iso as string;
 
       if (db.relay_url !== undefined && db.relay_url !== null) {
-        if (typeof db.relay_url !== 'string' || !/^wss:\/\/[^\s]+$/i.test(db.relay_url)) {
-          return errorResponse(400, 'relay_url must be a wss:// url', requestOrigin);
+        // G4 condition 2: the same published grammar the canonicaliser enforces,
+        // applied before the RPC. The previous `/i` pattern admitted `WSS://...`,
+        // which the `da_relay_url_wss` CHECK (`010:242-243`) then refused with a
+        // SQLSTATE the branch could only report as a generic refusal.
+        if (typeof db.relay_url !== 'string' || !RELAY_URL.test(db.relay_url)) {
+          return errorResponse(
+            400,
+            'relay_url must be a wss:// relay URL of printable ASCII, 1–2048 characters, with a lowercase scheme',
+            requestOrigin,
+          );
         }
       }
 
@@ -2218,9 +2371,19 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
   // One action, two modes (`13` §5.3):
   //
   //   prepare — runs steps 1–6, fixes `issued_at` from the server clock, builds the
-  //             commitment from the loaded rows and returns it. Writes NOTHING:
-  //             no insert, no update, no rate-limit record, no credential. This is
-  //             what makes a refresh a READ plus a signature rather than an
+  //             commitment from the loaded rows and returns it. It writes NO
+  //             AUTHORITY STATE: no authority-table insert, no authority-table
+  //             update, no bot-action rate-limit record and no credential. That is
+  //             the precise claim (G4 condition 3, SEC-G2-BM-53). It is NOT the
+  //             claim that prepare causes no database write at all: the two
+  //             per-request PREAMBLE writes every authenticated request to this
+  //             function performs still happen before this branch is reached — the
+  //             shared IP-tier counter (`enforceSharedRateLimit`, above) and the
+  //             NIP-98 replay row (`nip98_seen_events`, above). Both are
+  //             pre-existing controls that apply to every action, both are outside
+  //             authority state and outside the bot-action budget, and no prepare
+  //             parameter can influence either. The property this mode exists for
+  //             is that a refresh is a READ plus a signature rather than an
   //             authority write (re-running `bot_bind` would collide with
   //             UNIQUE (pubkey, group_id); re-running `bot_delegate` would
   //             supersede the live delegation every twelve hours).
@@ -2372,8 +2535,10 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
         // the group may prepare (it is a group-scoped READ of facts such a caller
         // can already write through bot_bind/bot_delegate); and it does not run
         // step 11's dead-row refusal, so it can return a commitment for a dead row
-        // that COMMIT will refuse. Neither writes anything, and the commit path is
-        // unchanged, so the fail-closed direction is preserved.
+        // that COMMIT will refuse. Neither writes any AUTHORITY state, and the
+        // commit path is unchanged, so the fail-closed direction is preserved.
+        // The preamble writes named in this branch's header comment still occur —
+        // they are not authority state and prepare cannot influence them.
         const prepareIssuedAt = renderTimestamp(new Date().toISOString());
         const prepareCredential = buildAuthorityCredential({
           binding,

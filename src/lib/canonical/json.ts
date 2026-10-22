@@ -150,12 +150,19 @@ const ISO_UTC_MILLIS = /^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}[.
  * characters after the scheme (K7). `[\x21-\x7E]` excludes C0 controls, space
  * and DEL — the prior `[^\s]` admitted `\u0000`–`\u0008` and `\u000E`–`\u001F`.
  *
- * Note for a reader comparing this with `../bots/binding-payload`: that module
- * validates operator *input* with a lenient case-insensitive pattern before the
- * server normalises it. This grammar hashes *stored* values and is the
- * published one; it is not narrowed or widened to match the other.
+ * **EXPORTED deliberately, and used by the write path (G4 condition 2,
+ * SEC-G2-BM-52).** The server previously admitted a hint with a lenient
+ * `/^wss:\/\/[^\s]+$/i` pattern, so a value that passed the write could fail this
+ * grammar inside `computeSpecHash` — after the binding row existed. A validator
+ * that re-declares the grammar can drift from the hasher; importing this exact
+ * object cannot. It has no `g`/`y` flag, so `.test()` carries no state.
+ *
+ * Note for a reader comparing this with `../bots/binding-payload`: that module is
+ * the CLIENT mirror and still validates operator *input* with a lenient
+ * case-insensitive pattern; the SERVER now refuses anything this grammar refuses,
+ * before the first write.
  */
-const RELAY_URL = /^wss:\/\/[\x21-\x7E]{1,2048}$/;
+export const RELAY_URL = /^wss:\/\/[\x21-\x7E]{1,2048}$/;
 
 /**
  * `^[0-9a-f]{128}$` — the `signatures` grammar of §8.3: a 64-byte BIP-340
