@@ -828,6 +828,45 @@ describe('bot_authorize prepare is a READ plus a signature, and writes nothing',
     expect(result?.statusCode).toBe(400);
     expect(JSON.parse(result?.body || '{}').error).toMatch(/prepare takes no/);
   });
+
+  it('applies the bot-action rate limit in BOTH modes, before any work (429)', async () => {
+    const handler = await loadHandler();
+    const state = await installMock({
+      membership: ACTIVE_GUARDIAN,
+      // The caller already used the ten-per-hour budget under the bot endpoint.
+      rows: {
+        rate_limits: [
+          { identifier: ISSUER, endpoint: 'register-identity:bot', request_count: 10 },
+        ],
+        nostr_identity_bindings: [bindingRow()],
+        spawn_events: [birthRow({ seq: 1, bindingId: SUBJECT_BINDING, pubkey: SUBJECT })],
+        delegated_authority: [delegationRow()],
+      },
+    });
+    authAs(ISSUER);
+
+    for (const mode of ['prepare', 'commit']) {
+      const result = await handler(
+        makeEvent(
+          authorizeBody({
+            mode,
+            ...(mode === 'commit'
+              ? {
+                  issued_at: new Date().toISOString(),
+                  commitment_digest: 'c'.repeat(64),
+                  issuer_signature: 'd'.repeat(128),
+                }
+              : {}),
+          }),
+        ),
+        {} as never,
+      );
+      expect(result?.statusCode, `mode=${mode}`).toBe(429);
+      expect(JSON.parse(result?.body || '{}').error).toMatch(/Rate limit exceeded/);
+    }
+    // A refused call writes nothing: no commitment work, no credential.
+    expect(businessWrites(state)).toEqual([]);
+  });
 });
 
 // ---------------------------------------------------------------------------
