@@ -207,11 +207,12 @@ describe('migration 015 — C-1: expires_at on nostr_identity_bindings', () => {
 });
 
 describe('migration 015 — spawn_events column set (05 §3.2, carried by 09 §1.4)', () => {
-  it('declares exactly the fourteen design columns, in order', () => {
+  it('declares exactly the fifteen design columns, in order (14 + row_version, R-WPB-1)', () => {
     expect(tableColumns('spawn_events')).toEqual([
       'seq',
       'group_id',
       'event_type',
+      'row_version',
       'binding_id',
       'subject_pubkey',
       'parent_pubkey',
@@ -224,6 +225,31 @@ describe('migration 015 — spawn_events column set (05 §3.2, carried by 09 §1
       'prev_hash',
       'row_hash',
     ]);
+  });
+
+  it('R-WPB-1: row_version is smallint NOT NULL with no default, and the header records the amendment', () => {
+    // A default would be the "silent default" the amendment forbids: an insert
+    // that omitted the version would hash under 1 while claiming nothing.
+    expect(flat(SQL)).toContain('row_version smallint NOT NULL');
+    expect(flat(SQL)).not.toMatch(/row_version\s+smallint\s+NOT NULL\s+DEFAULT/);
+    expect(prose(SQL)).toContain('FOUNDER-DIRECTED AMENDMENT R-WPB-1');
+    expect(prose(SQL)).toContain('never a silent default');
+  });
+
+  it('R-WPB-1: pins the version to 1 with a named CHECK, and says why a bump widens it', () => {
+    const c = flat(statement('ADD CONSTRAINT se_row_version_current'));
+    // `statement()` starts at the marker, so the ALTER TABLE prefix is outside it;
+    // the constraint seen by the engine is the one below, on spawn_events.
+    expect(c).toBe('ADD CONSTRAINT se_row_version_current CHECK (row_version = 1);');
+    expect(prose(SQL)).toContain('ALTER TABLE spawn_events');
+    // The constraint is the database half of the rule; the code half is that the
+    // verifier reads the value from the row (asserted in spawn-log.test.ts).
+    expect(prose(SQL)).toContain('reads it from THIS COLUMN rather than being told it out of band');
+  });
+
+  it('R-WPB-1: the operator checklist gains the new constraint as an apply-step assertion', () => {
+    expect(prose(SQL)).toContain('spawn_events` exists with fifteen columns');
+    expect(prose(SQL)).toContain('an INSERT carrying `row_version = 2` must be');
   });
 
   it('keeps created_at as text with no database default, and the chain columns as text', () => {

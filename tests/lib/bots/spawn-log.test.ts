@@ -326,18 +326,20 @@ describe('row_hash composition (§8.4; K1)', () => {
 // ---------------------------------------------------------------------------
 
 /**
- * The fourteen `spawn_events` columns of migration `015:231-246`, in the order
- * the table declares them. `spec` is present but is not a hashed payload member:
- * it is covered only by `spec_hash` (§8.6).
+ * The fifteen `spawn_events` columns of migration `015`, in the order the table
+ * declares them. `spec` is present but is not a hashed payload member: it is
+ * covered only by `spec_hash` (§8.6).
  *
- * NOTE the deliberate absence of `row_version`: the migration has no column for
- * it, so a read-back must be told the contract version by the caller. That is
- * recorded as a residual rather than papered over with a default.
+ * `row_version` IS a column (amendment R-WPB-1, founder-directed 2026-10-21), so
+ * a read-back takes it from the stored row and not from a caller argument. That
+ * is the whole point of the amendment: a value the hash commits to must have a
+ * source in the storage representation.
  */
 interface StoredSpawnRow {
   seq: number;
   group_id: string;
   event_type: string;
+  row_version: number;
   binding_id: string | null;
   subject_pubkey: string;
   parent_pubkey: string | null;
@@ -356,6 +358,8 @@ function renderStoredRow(row: SpawnEventRow, spec: SpawnSpecPayload | null): Sto
     seq: row.seq,
     group_id: row.group_id,
     event_type: row.event_type,
+    // smallint NOT NULL, no default (015:231-249): the row states its version.
+    row_version: row.row_version,
     binding_id: row.binding_id,
     subject_pubkey: row.subject_pubkey,
     parent_pubkey: row.parent_pubkey,
@@ -372,7 +376,7 @@ function renderStoredRow(row: SpawnEventRow, spec: SpawnSpecPayload | null): Sto
   };
 }
 
-function readStoredRow(stored: StoredSpawnRow, rowVersion: number): SpawnEventRow {
+function readStoredRow(stored: StoredSpawnRow): SpawnEventRow {
   return {
     seq: stored.seq,
     binding_id: stored.binding_id,
@@ -382,7 +386,8 @@ function readStoredRow(stored: StoredSpawnRow, rowVersion: number): SpawnEventRo
     group_id: stored.group_id,
     parent_pubkey: stored.parent_pubkey,
     role: stored.role as SpawnRowPayload['role'],
-    row_version: rowVersion,
+    // R-WPB-1: read from the row. No parameter, no default, no fallback.
+    row_version: stored.row_version,
     spec_hash: stored.spec_hash,
     subject_pubkey: stored.subject_pubkey,
     terminal_status: stored.terminal_status as SpawnRowPayload['terminal_status'],
@@ -391,15 +396,15 @@ function readStoredRow(stored: StoredSpawnRow, rowVersion: number): SpawnEventRo
   };
 }
 
-describe('row round trip through the storage representation (G2 C3)', () => {
+describe('row round trip through the storage representation (G2 C3, R-WPB-1)', () => {
   it('re-derives row_hash from the rendered column values, byte for byte', () => {
     const spec = specPayload();
     const row = makeRow(1, GENESIS_PREV_HASH, { spec_hash: computeSpecHash(spec) });
 
     const stored = renderStoredRow(row, spec);
-    expect(Object.keys(stored)).toHaveLength(14);
+    expect(Object.keys(stored)).toHaveLength(15);
 
-    const readBack = readStoredRow(stored, row.row_version);
+    const readBack = readStoredRow(stored);
     expect(computeRowHash(readBack)).toBe(row.row_hash);
     expect(rowPayloadOf(readBack)).toEqual(rowPayloadOf(row));
   });
@@ -424,7 +429,7 @@ describe('row round trip through the storage representation (G2 C3)', () => {
       '2026-10-21T09:14:22.4310Z',
     ]) {
       expect(() =>
-        computeRowHash(readStoredRow({ ...stored, created_at: reRendered }, row.row_version)),
+        computeRowHash(readStoredRow({ ...stored, created_at: reRendered })),
       ).toThrow(/created_at/);
     }
   });
@@ -435,13 +440,37 @@ describe('row round trip through the storage representation (G2 C3)', () => {
     expect(computeRowHash(moved)).not.toBe(computeRowHash(row));
   });
 
-  it('states plainly that no column carries row_version', () => {
-    // The residual, asserted rather than assumed: the storage representation has
-    // fourteen columns and none of them is `row_version`, so `readStoredRow`
-    // takes it as an argument. A hidden default here would be an invented
-    // resolution of a design gap.
-    const stored = renderStoredRow(makeRow(1, GENESIS_PREV_HASH), specPayload());
-    expect(Object.prototype.hasOwnProperty.call(stored, 'row_version')).toBe(false);
+  it('reads row_version from the stored row rather than being told it (R-WPB-1)', () => {
+    const row = makeRow(1, GENESIS_PREV_HASH);
+    const stored = renderStoredRow(row, specPayload());
+    // The column exists, carries the version the row was hashed under, and is
+    // what the read-back uses — no argument, no default.
+    expect(Object.prototype.hasOwnProperty.call(stored, 'row_version')).toBe(true);
+    expect(stored.row_version).toBe(1);
+    expect(readStoredRow(stored).row_version).toBe(1);
+  });
+
+  it('a stored row whose version is not the one its hash commits to FAILS, rather than verifying under the current rule', () => {
+    // Amendment 18: "a test must prove a row with a version other than the stored
+    // one fails rather than verifying under the current rule".
+    const row = makeRow(1, GENESIS_PREV_HASH);
+    const stored = renderStoredRow(row, specPayload());
+    const tampered = readStoredRow({ ...stored, row_version: 2 });
+
+    // The version is a hashed member AND the domain-tag version, so changing the
+    // column changes both bytes the digest covers and the rule it is hashed
+    // under; the stored digest therefore cannot match.
+    expect(computeRowHash(tampered)).not.toBe(row.row_hash);
+    // And it is not "a different valid row": the digest genuinely differs from a
+    // row that was hashed under version 2 in the first place.
+    const versionTwo = computeRowHash({ ...row, row_version: 2 });
+    expect(computeRowHash(tampered)).toBe(versionTwo);
+    expect(versionTwo).not.toBe(row.row_hash);
+
+    const verification = verifySpawnChain([{ ...tampered }]);
+    expect(verification.ok).toBe(false);
+    if (verification.ok) return;
+    expect(verification.reason).toBe('row-hash-mismatch');
   });
 });
 

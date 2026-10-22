@@ -96,9 +96,18 @@ const LOWER_HEX_64 = /^[0-9a-f]{64}$/;
  * are position or chain state and are NOT hashed.
  *
  * `seq` is ordering, not content (§8.4); `prev_hash` is concatenated outside the
- * payload; `row_hash` is the digest. The database has fourteen columns in total
- * and the remaining one — `spec` — is covered only by `spec_hash` (§8.6), which
- * is why a row can be verified without loading the spec.
+ * payload; `row_hash` is the digest. The database has fifteen columns in total:
+ * the eleven hashed members (which include `row_version`, a column since
+ * amendment R-WPB-1), the three position/chain columns above, and `spec` — which
+ * is covered only by `spec_hash` (§8.6), which is why a row can be verified
+ * without loading the spec.
+ *
+ * `row_version` is READ FROM THE ROW, never supplied: {@link rowPayloadOf} copies
+ * it out of the stored row exactly as it copies every other hashed member, so a
+ * read-back verifier that is handed a stored row rebuilds the digest without
+ * being told a version out of band (R-WPB-1). The database pins the value to the
+ * one version this composition implements (`se_row_version_current`); a row whose
+ * value differs from the one its hash was computed under fails recomputation.
  */
 export interface SpawnEventRow extends SpawnRowPayload {
   /** `bigserial` position; the chain is ordered by `seq`, never by `created_at`. */

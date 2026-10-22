@@ -152,6 +152,13 @@ export interface BotBindInput {
   custodyMode: string;
   role: string;
   parentBindingId?: string;
+  /**
+   * The binding's death date (C-1). REQUIRED for `offspring` — a dependent
+   * identity always dies — and optional (null/absent means permanent) for
+   * `adult`. The server applies the same rule; the client mirrors it so the
+   * composed payload cannot carry a shape the server would refuse.
+   */
+  expiresAt?: string;
   nprofile?: string;
   relayHints?: string[];
 }
@@ -177,6 +184,30 @@ export function validateBotBind(input: BotBindInput): string[] {
   if (input.role === 'adult' && input.parentBindingId) {
     errors.push('an adult binding must not carry a parent_binding_id');
   }
+  // ── C-1: an offspring carries a death date ────────────────────────────────
+  // The PRESENCE check comes BEFORE `validateExpiry` on purpose: that function
+  // returns `{ ok: true }` for `undefined`, `null` AND the empty string
+  // (`:112`), so a naive `validateExpiry(input.expiresAt)` would pass `''`
+  // straight through to the server and turn a 400 into a 500. Presence is
+  // therefore decided here, and only a present value is validated.
+  if (input.role === 'offspring') {
+    if (
+      input.expiresAt === undefined ||
+      input.expiresAt === null ||
+      input.expiresAt === ''
+    ) {
+      errors.push('expires_at is required for an offspring binding');
+    } else {
+      const expiry = validateExpiry(input.expiresAt);
+      if (!expiry.ok && expiry.error) errors.push(expiry.error);
+    }
+  } else if (input.expiresAt !== undefined && input.expiresAt !== null && input.expiresAt !== '') {
+    // An adult MAY carry an expiry (a planned retirement), and when it does the
+    // same rules apply. Absent means permanent, which is the C-1 default for an
+    // adult: no implicit death date is ever invented for one.
+    const expiry = validateExpiry(input.expiresAt);
+    if (!expiry.ok && expiry.error) errors.push(expiry.error);
+  }
   if (input.nprofile && /nsec1/i.test(input.nprofile)) {
     errors.push('nprofile must not contain an nsec1 key');
   }
@@ -189,6 +220,9 @@ export function validateBotBind(input: BotBindInput): string[] {
 /** Build the exact signed body. Returns null when validation fails. */
 export function buildBotBindPayload(input: BotBindInput): Record<string, unknown> | null {
   if (validateBotBind(input).length > 0) return null;
+  // The expiry actually sent, normalised exactly as the server normalises it, so
+  // the previewed body and the posted body are the same bytes.
+  const expiry = validateExpiry(input.expiresAt);
   return {
     action: 'bot_bind',
     group_id: input.groupId,
@@ -196,6 +230,7 @@ export function buildBotBindPayload(input: BotBindInput): Record<string, unknown
     custody_mode: input.custodyMode,
     role: input.role,
     ...(input.role === 'offspring' ? { parent_binding_id: input.parentBindingId } : {}),
+    ...(expiry.iso ? { expires_at: expiry.iso } : {}),
     ...(input.nprofile ? { nprofile: input.nprofile } : {}),
     ...(input.relayHints && input.relayHints.length > 0 ? { relay_hints: input.relayHints } : {}),
   };

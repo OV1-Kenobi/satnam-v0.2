@@ -45,18 +45,85 @@ describe('C11 — bot_bind mirror: role and lineage mapping', () => {
     expect(expectedClientBirthDepth('adult')).toBe(0);
   });
 
-  it('an offspring carries a parent binding and the client does NOT compute its depth', () => {
+  it('an offspring carries a parent binding and an expiry, and the client does NOT compute its depth', () => {
     const payload = buildBotBindPayload({
       groupId: GROUP,
       botPubkey: BOT,
       custodyMode: 'local_signer',
       role: 'offspring',
       parentBindingId: GROUP,
+      // INTENTIONAL EXPECTATION CHANGE (WP-D, C-1): an offspring now carries a
+      // death date, because `015`'s `nib_offspring_expiry_required` refuses a
+      // dependent identity without one. The pre-WP-D version of this case supplied
+      // no expiry and expected a composed payload.
+      expiresAt: inAYear(),
     });
     expect(payload).toMatchObject({ role: 'offspring', parent_binding_id: GROUP });
     expect(payload).not.toHaveProperty('birth_depth');
+    expect(typeof payload?.expires_at).toBe('string');
     // null == "unknown, do not compute" (NOT zero).
     expect(expectedClientBirthDepth('offspring')).toBeNull();
+  });
+
+  // ── C-1: presence is decided BEFORE parseability ──────────────────────────
+  // `validateExpiry` returns `{ ok: true }` for undefined, null AND the empty
+  // string, so a naive call would let `''` through and the server would answer
+  // 500 instead of 400. These four cases pin the presence-first rule.
+  it('an offspring with NO expiry is refused by the mirror, and no payload is composed', () => {
+    const input = {
+      groupId: GROUP,
+      botPubkey: BOT,
+      custodyMode: 'local_signer',
+      role: 'offspring',
+      parentBindingId: GROUP,
+    };
+    expect(validateBotBind(input)).toContain('expires_at is required for an offspring binding');
+    expect(buildBotBindPayload(input)).toBeNull();
+  });
+
+  it('an offspring with an EMPTY-STRING expiry is refused by the PRESENCE rule, not the date rule', () => {
+    const errors = validateBotBind({
+      groupId: GROUP,
+      botPubkey: BOT,
+      custodyMode: 'local_signer',
+      role: 'offspring',
+      parentBindingId: GROUP,
+      expiresAt: '',
+    });
+    expect(errors).toContain('expires_at is required for an offspring binding');
+    // The empty string must not be reported as an unparseable date: that message
+    // belongs to a value that is present and wrong.
+    expect(errors).not.toContain('expires_at is not a valid date');
+    expect(
+      buildBotBindPayload({
+        groupId: GROUP,
+        botPubkey: BOT,
+        custodyMode: 'local_signer',
+        role: 'offspring',
+        parentBindingId: GROUP,
+        expiresAt: '',
+      }),
+    ).toBeNull();
+  });
+
+  it('an adult is PERMANENT by default and takes an expiry only when one is given', () => {
+    const permanent = buildBotBindPayload({
+      groupId: GROUP,
+      botPubkey: BOT,
+      custodyMode: 'nip07',
+      role: 'adult',
+    });
+    expect(permanent).not.toBeNull();
+    expect(permanent).not.toHaveProperty('expires_at');
+
+    const plannedRetirement = buildBotBindPayload({
+      groupId: GROUP,
+      botPubkey: BOT,
+      custodyMode: 'nip07',
+      role: 'adult',
+      expiresAt: inAYear(),
+    });
+    expect(typeof plannedRetirement?.expires_at).toBe('string');
   });
 
   it('refuses guardian/steward as bot roles, with the server message', () => {

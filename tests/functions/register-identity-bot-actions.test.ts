@@ -47,6 +47,8 @@ vi.mock('../../src/lib/nip98/verify', () => ({
 
 import { verifyNip98 } from '../../src/lib/nip98/verify';
 import { BOT_ACTIONS_MIGRATION_APPLICATION_CONFIRMED } from '../../src/lib/claim/claim-path';
+import { GENESIS_PREV_HASH, computeRowHash, computeSpecHash } from '../../src/lib/bots/spawn-log';
+import type { SpawnEventRow, SpawnSpecPayload } from '../../src/lib/bots/spawn-log';
 
 process.env.SUPABASE_URL = 'https://test.supabase.co';
 process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
@@ -110,6 +112,10 @@ interface MockState {
   updates: Array<{ table: string; payload: unknown }>;
   /** Every .eq/.in filter applied, per table, across the whole request. */
   filters: Record<string, Array<[string, unknown]>>;
+  /** Rows the handler's SELECTs can see, per table (PostgREST emulation). */
+  rows: Record<string, Array<Record<string, unknown>>>;
+  /** Every rpc call, with its argument object. */
+  rpcCalls: Array<{ fn: string; args: Record<string, unknown> }>;
 }
 
 interface MockOptions {
@@ -121,32 +127,156 @@ interface MockOptions {
   delegateeBinding?: { id: string } | null;
   bindingInsert?: { id?: string; error?: { code?: string; message?: string } | null };
   policyInsert?: { id?: string; error?: { code?: string; message?: string } | null };
+  /** A forced failure on the spawn_events insert (WP-D chain tests). */
+  spawnInsert?: { code?: string; message?: string } | null;
+  /** The rpc outcome for `da_supersede_and_insert`. */
+  rpc?: { data?: unknown; error?: { code?: string; message?: string } | null };
+  /** A stored binding row that supersedes the option-derived defaults. */
+  bindingRows?: Array<Record<string, unknown>>;
+}
+
+const SPAWN_CREATED_AT = '2026-10-21T09:14:22.431Z';
+/**
+ * A UUID-shaped binding id. The canonicaliser refuses a non-UUID `binding_id`
+ * (`09` §8.3), and WP-D hashes nothing itself, so the double must hand the handler
+ * a value `spawn-log.ts` can hash.
+ */
+const BINDING_UUID = 'b1b1b1b1-b1b1-4b1b-8b1b-b1b1b1b1b1b1';
+
+/** Keep a supplied id when it is a UUID; otherwise use the double's own. */
+function asUuid(value: string | undefined, fallback: string): string {
+  return value !== undefined && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(value)
+    ? value
+    : fallback;
+}
+
+/** A full binding row, because WP-D's reads select every column they use. */
+function bindingRow(over: Record<string, unknown> = {}): Record<string, unknown> {
+  return {
+    id: BINDING_UUID,
+    group_id: GROUP,
+    pubkey: DELEGATEE,
+    role: 'adult',
+    status: 'active',
+    custody_mode: 'local_signer',
+    parent_binding_id: null,
+    birth_depth: 0,
+    expires_at: null,
+    relay_hints: null,
+    ...over,
+  };
+}
+
+/**
+ * A birth row for `pubkey`, hashed with the REAL composition so the connectedness
+ * verifier accepts it. WP-D hashes nothing itself, and neither does this double:
+ * the row it seeds is one `spawn-log.ts` would have produced.
+ */
+function birthRowFor(input: {
+  seq: number;
+  bindingId: string;
+  pubkey: string;
+  groupId?: string;
+  prevHash?: string;
+  createdAt?: string;
+}): Record<string, unknown> {
+  const spec: SpawnSpecPayload = {
+    birth_depth: 0,
+    custody_mode: 'local_signer',
+    delegation_allowed_kinds: [],
+    expires_at: null,
+    group_id: input.groupId ?? GROUP,
+    parent_binding_id: null,
+    relay_hints: [],
+    role: 'adult',
+    spec_version: 1,
+    subject_pubkey: input.pubkey,
+  };
+  const specHash = computeSpecHash(spec);
+  const draft: SpawnEventRow = {
+    seq: input.seq,
+    binding_id: input.bindingId,
+    created_at: input.createdAt ?? SPAWN_CREATED_AT,
+    delegation_id: null,
+    event_type: 'birth',
+    group_id: input.groupId ?? GROUP,
+    parent_pubkey: null,
+    role: 'adult',
+    row_version: 1,
+    spec_hash: specHash,
+    subject_pubkey: input.pubkey,
+    terminal_status: null,
+    prev_hash: input.prevHash ?? GENESIS_PREV_HASH,
+    row_hash: '',
+  };
+  return { ...draft, spec, row_hash: computeRowHash(draft) };
 }
 
 async function installMock(opts: MockOptions = {}): Promise<MockState> {
   const { createClient } = await import('@supabase/supabase-js');
-  const state: MockState = { touched: [], inserts: {}, updates: [], filters: {} };
+  const state: MockState = {
+    touched: [],
+    inserts: {},
+    updates: [],
+    filters: {},
+    rows: {},
+    rpcCalls: [],
+  };
 
-  /** Per-insert outcome, keyed by table. */
-  function insertOutcome(table: string): { data: Record<string, unknown> | null; error: { code?: string; message?: string } | null } {
+  // ── seeded rows ───────────────────────────────────────────────────────────
+  // The delegatee's binding and its birth, when the option names one. A binding
+  // without a birth cannot be delegated to under WP-D (no spec_hash), so every
+  // success case needs both.
+  const delegateeRow =
+    opts.delegateeBinding === undefined || opts.delegateeBinding === null
+      ? null
+      : bindingRow({ id: asUuid(opts.delegateeBinding.id, BINDING_UUID), pubkey: DELEGATEE });
+  if (delegateeRow) {
+    state.rows['nostr_identity_bindings'] = [delegateeRow];
+    state.rows['spawn_events'] = [
+      birthRowFor({
+        seq: 1,
+        bindingId: String(delegateeRow['id']),
+        pubkey: DELEGATEE,
+      }),
+    ];
+  }
+  if (opts.bindingRows) {
+    state.rows['nostr_identity_bindings'] = [...opts.bindingRows];
+  }
+
+  /** Apply the recorded eq filters to a table's stored rows. */
+  function applyFilters(
+    table: string,
+    filters: Array<[string, unknown]>,
+  ): Array<Record<string, unknown>> {
+    const rows = state.rows[table] ?? [];
+    return rows.filter((row) => filters.every(([col, val]) => row[col] === val));
+  }
+
+  /** Per-insert outcome, keyed by table, computed lazily so seq is the real one. */
+  function insertOutcome(
+    table: string,
+    stored: Record<string, unknown> | null,
+  ): { data: Record<string, unknown> | null; error: { code?: string; message?: string } | null } {
     if (table === 'nostr_identity_bindings') {
       const configured = opts.bindingInsert;
       if (configured?.error) return { data: null, error: configured.error };
-      return { data: { id: configured?.id ?? 'bind-id-1' }, error: null };
+      return { data: { id: asUuid(configured?.id, BINDING_UUID) }, error: null };
     }
     if (table === 'approval_policies') {
       const configured = opts.policyInsert;
       if (configured?.error) return { data: null, error: configured.error };
       return { data: { id: configured?.id ?? 'policy-id-1' }, error: null };
     }
-    if (table === 'delegated_authority') return { data: { id: 'deleg-id-1' }, error: null };
+    if (table === 'spawn_events') {
+      if (opts.spawnInsert) return { data: null, error: opts.spawnInsert };
+      return { data: { seq: stored?.['seq'] }, error: null };
+    }
     return { data: { id: 'row-id-1' }, error: null };
   }
 
   function selectRows(table: string, filters: Array<[string, unknown]>): unknown {
-    const has = (col: string, val?: unknown): boolean =>
-      filters.some(([c, v]) => c === col && (val === undefined || v === val));
-
     if (table === 'rate_limits') {
       // Only the BOT endpoint yields rows here, so a bot action is limited by
       // its own counter and never by the NIP-05 counter.
@@ -155,7 +285,8 @@ async function installMock(opts: MockOptions = {}): Promise<MockState> {
       const count = opts.botRateLimitCount ?? 0;
       return count > 0 ? [{ request_count: count }] : [];
     }
-    return [];
+    // Generic PostgREST emulation: the stored rows that satisfy every filter.
+    return applyFilters(table, filters);
   }
 
   function maybeSingleRow(table: string, filters: Array<[string, unknown]>): unknown {
@@ -175,16 +306,57 @@ async function installMock(opts: MockOptions = {}): Promise<MockState> {
       return filtersOk && rowSatisfies ? row : null;
     }
     if (table === 'nostr_identity_bindings') {
-      // Two distinct lookups: the lineage parent (by id) and the delegatee (by pubkey).
-      if (filters.some(([c]) => c === 'id')) return opts.parentBinding ?? null;
-      if (filters.some(([c]) => c === 'pubkey')) return opts.delegateeBinding ?? null;
-      return null;
+      // The lineage parent lookup is by id and is configured directly; every
+      // other lookup reads the stored rows (the delegatee read, and the
+      // completion path's draft read).
+      if (filters.some(([c]) => c === 'id')) {
+        if (opts.parentBinding !== undefined) {
+          return opts.parentBinding === null
+            ? null
+            : {
+                ...opts.parentBinding,
+                group_id: GROUP,
+                pubkey: 'd'.repeat(64),
+                status: 'active',
+                custody_mode: 'local_signer',
+                parent_binding_id: null,
+                expires_at: null,
+                relay_hints: null,
+              };
+        }
+      }
+      return applyFilters(table, filters)[0] ?? null;
     }
-    return null;
+    return applyFilters(table, filters)[0] ?? null;
   }
 
   vi.mocked(createClient).mockReturnValue(({
-    rpc: () => ({ single: async () => ({ data: null, error: null }) }),
+    rpc: (fn: string, args: Record<string, unknown>) => {
+      state.rpcCalls.push({ fn, args });
+      if (fn === 'da_supersede_and_insert' && !opts.rpc?.error) {
+        // The real function inserts the successor; the double records the row so
+        // the read-back that builds the commitment sees what the function wrote.
+        // The id is UUID-shaped because `09` §4.1's column is a uuid.
+        const newId =
+          typeof opts.rpc?.data === 'string'
+            ? opts.rpc.data
+            : `00000000-0000-4000-8000-${String(state.rpcCalls.length).padStart(12, '0')}`;
+        (state.rows['delegated_authority'] ||= []).push({
+          id: newId,
+          group_id: args['p_group_id'],
+          delegator_pubkey: args['p_delegator'],
+          delegatee_pubkey: args['p_delegatee'],
+          allowed_kinds: args['p_allowed_kinds'],
+          expires_at: args['p_expires_at'],
+          status: 'active',
+        });
+        return Promise.resolve({ data: opts.rpc?.data ?? newId, error: null });
+      }
+      if (fn === 'da_supersede_and_insert') {
+        return Promise.resolve({ data: null, error: opts.rpc?.error ?? null });
+      }
+      return Promise.resolve({ data: null, error: null });
+    },
     from: (table: string) => {
       state.touched.push(table);
       const filters: Array<[string, unknown]> = [];
@@ -205,37 +377,80 @@ async function installMock(opts: MockOptions = {}): Promise<MockState> {
       };
       selectChain['gte'] = async () => ({ data: selectRows(table, filters), error: null });
       selectChain['gt'] = () => selectChain;
+      selectChain['lt'] = () => selectChain;
       selectChain['not'] = () => selectChain;
       selectChain['order'] = () => selectChain;
       selectChain['range'] = () => selectChain;
+      selectChain['limit'] = () => selectChain;
+      // Awaited directly, as the proof read and the active-delegation count are.
+      selectChain['then'] = (resolve: (value: { data: unknown; error: unknown }) => unknown) =>
+        resolve({ data: selectRows(table, filters), error: null });
       selectChain['maybeSingle'] = async () => ({ data: maybeSingleRow(table, filters), error: null });
       selectChain['single'] = async () => ({ data: maybeSingleRow(table, filters), error: null });
 
-      const outcome = insertOutcome(table);
+      let lastStored: Record<string, unknown> | null = null;
+      let lastUpdate: unknown = null;
+
       const insertChain = {
         select: () => ({
-          single: async () => ({ data: outcome.data, error: outcome.error }),
-          maybeSingle: async () => ({ data: outcome.data, error: outcome.error }),
+          single: async () => insertOutcome(table, lastStored),
+          maybeSingle: async () => insertOutcome(table, lastStored),
         }),
         // Some callers await the insert directly (role_grants, rate_limits).
-        then: (resolve: (value: { error: unknown }) => unknown) => resolve({ error: outcome.error }),
+        then: (resolve: (value: { error: unknown }) => unknown) =>
+          resolve({ error: insertOutcome(table, lastStored).error }),
       };
 
       const updateChain: Record<string, unknown> = {};
-      updateChain['eq'] = () => updateChain;
+      const updateFilters: Array<[string, unknown]> = [];
+      updateChain['eq'] = (col: string, val: unknown) => {
+        updateFilters.push([col, val]);
+        return updateChain;
+      };
       updateChain['then'] = (resolve: (value: { error: unknown }) => unknown) => {
-        state.updates.push({ table, payload: null });
+        // Apply the update to the stored rows too: WP-D reads the binding back
+        // after promoting it, so a double that only recorded the call would report
+        // the pre-activation status in the commitment.
+        const patch = lastUpdate as Record<string, unknown>;
+        for (const row of state.rows[table] ?? []) {
+          if (updateFilters.every(([col, val]) => row[col] === val)) Object.assign(row, patch);
+        }
         return resolve({ error: null });
       };
 
       return {
         select: () => selectChain,
         insert: (rows: unknown) => {
-          (state.inserts[table] ||= []).push(...((Array.isArray(rows) ? rows : [rows]) as Array<Record<string, unknown>>));
+          const list = (Array.isArray(rows) ? rows : [rows]) as Array<Record<string, unknown>>;
+          (state.inserts[table] ||= []).push(...list);
+          // A forced failure must NOT become a visible row: a double that stored
+          // the row anyway would make the completion path find the draft its own
+          // failed insert had just created.
+          const failed =
+            (table === 'nostr_identity_bindings' && opts.bindingInsert?.error) ||
+            (table === 'approval_policies' && opts.policyInsert?.error) ||
+            (table === 'spawn_events' && opts.spawnInsert);
+          if (failed) return insertChain;
+          for (const row of list) {
+            const stored: Record<string, unknown> = { ...row };
+            const bucket = (state.rows[table] ||= []);
+            // Emulate the column default the database supplies.
+            if (stored['id'] === undefined) {
+              if (table === 'nostr_identity_bindings') {
+                stored['id'] = asUuid(opts.bindingInsert?.id, BINDING_UUID);
+              } else if (table === 'approval_policies') {
+                stored['id'] = opts.policyInsert?.id ?? 'policy-id-1';
+              }
+            }
+            if (table === 'spawn_events') stored['seq'] = bucket.length + 1;
+            bucket.push(stored);
+            lastStored = stored;
+          }
           return insertChain;
         },
         update: (payload: unknown) => {
           state.updates.push({ table, payload });
+          lastUpdate = payload;
           return updateChain;
         },
         upsert: async () => ({ error: null }),
@@ -455,8 +670,20 @@ describe('C12 — bot_bind: roles, lineage and server-computed depth', () => {
       membership: ACTIVE_GUARDIAN,
       parentBinding: { id: PARENT_BINDING, role: 'adult', birth_depth: 0 },
     });
+    // INTENTIONAL EXPECTATION CHANGE (WP-D, C-1): an offspring binding now REQUIRES
+    // `expires_at` (`015` nib_offspring_expiry_required; `binding-payload.ts`
+    // mirrors the same rule client-side). The pre-WP-D version of this case
+    // supplied no expiry and expected 201; without one the server now returns 400,
+    // because an offspring without a death date cannot be stored at all.
     const ok = await handler(
-      makeEvent(bindBody({ role: 'offspring', parent_binding_id: PARENT_BINDING, birth_depth: 42 })),
+      makeEvent(
+        bindBody({
+          role: 'offspring',
+          parent_binding_id: PARENT_BINDING,
+          birth_depth: 42,
+          expires_at: futureIso(),
+        }),
+      ),
       {} as never,
     );
     expect(ok?.statusCode).toBe(201);
@@ -508,7 +735,7 @@ describe('C12 — bot_bind: roles, lineage and server-computed depth', () => {
     expect(state.inserts['approval_policies']).toBeUndefined();
   });
 
-  it('a successful bind writes the binding AND a role grant, and creates NO group_members row', async () => {
+  it('a successful bind writes the binding SUSPENDED, then activates it, and adds a role grant with NO group_members row', async () => {
     const handler = await loadHandler();
     const state = await installMock({ membership: ACTIVE_GUARDIAN });
     authOk();
@@ -516,10 +743,27 @@ describe('C12 — bot_bind: roles, lineage and server-computed depth', () => {
     const result = await handler(makeEvent(bindBody()), {} as never);
     expect(result?.statusCode).toBe(201);
 
+    // INTENTIONAL EXPECTATION CHANGE (WP-D, `09` §3.3 / `05` §7.1): the binding is
+    // INSERTED as `suspended` and promoted afterwards. The suspended row is inert,
+    // so every prefix of the four-step birth sequence is safe; the pre-WP-D version
+    // of this assertion expected the insert to carry 'active', which was the state
+    // the spawn event could not yet commit to.
     const binding = state.inserts['nostr_identity_bindings']?.[0];
     expect(binding?.['pubkey']).toBe(BOT);
     expect(binding?.['group_id']).toBe(GROUP);
-    expect(binding?.['status']).toBe('active');
+    expect(binding?.['status']).toBe('suspended');
+    // …and the activation is the recorded update.
+    expect(state.updates.some((u) => u.table === 'nostr_identity_bindings')).toBe(true);
+    // The response still reports the completed state.
+    expect(JSON.parse(result?.body || '{}').status).toBe('active');
+
+    // The birth event was appended: `spec_hash` present, genesis predecessor.
+    const birth = state.inserts['spawn_events']?.[0];
+    expect(birth?.['event_type']).toBe('birth');
+    expect(birth?.['row_version']).toBe(1);
+    expect(birth?.['prev_hash']).toBe(GENESIS_PREV_HASH);
+    expect(String(birth?.['row_hash'])).toMatch(/^[0-9a-f]{64}$/);
+    expect(String(birth?.['spec_hash'])).toMatch(/^[0-9a-f]{64}$/);
 
     const grant = state.inserts['role_grants']?.[0];
     expect(grant?.['subject_pubkey']).toBe(BOT);
@@ -562,7 +806,7 @@ describe('Condition 2 — delegation_token is refused, never stored', () => {
     expect(state.inserts['delegated_authority']).toBeUndefined();
   });
 
-  it('a valid delegation writes delegation_token: null in every case', async () => {
+  it('a valid delegation goes through da_supersede_and_insert and carries no token anywhere', async () => {
     const handler = await loadHandler();
     const state = await installMock({ membership: ACTIVE_GUARDIAN, delegateeBinding: { id: 'deleg-bind-1' } });
     authOk();
@@ -570,13 +814,44 @@ describe('Condition 2 — delegation_token is refused, never stored', () => {
     const result = await handler(makeEvent(delegateBody()), {} as never);
 
     expect(result?.statusCode).toBe(201);
-    const row = state.inserts['delegated_authority']?.[0];
-    expect(row).toBeDefined();
-    expect(row?.['delegation_token']).toBeNull();
-    expect(row?.['delegator_pubkey']).toBe(CALLER);
-    expect(row?.['status']).toBe('active');
-    // No non-null token anywhere in the write set.
-    expect(JSON.stringify(state.inserts)).not.toContain('delegation-token');
+
+    // INTENTIONAL EXPECTATION CHANGE (WP-D, D-2): the delegation is no longer a
+    // direct INSERT. `09` §4.3 requires ONE transaction, because a partial unique
+    // index and a two-statement client write cannot both be correct, so the write
+    // is a single `da_supersede_and_insert` call. The security invariant this test
+    // exists for is unchanged and is asserted three ways below: no client token is
+    // accepted, none is passed to the function, and the function itself writes
+    // `delegation_token = NULL` (pinned in tests/database/migration-015.test.ts).
+    expect(state.inserts['delegated_authority']).toBeUndefined();
+    const rpc = state.rpcCalls.find((call) => call.fn === 'da_supersede_and_insert');
+    expect(rpc).toBeDefined();
+    expect(rpc?.args['p_delegator']).toBe(CALLER);
+    expect(rpc?.args['p_delegatee']).toBe(DELEGATEE);
+    expect(rpc?.args['p_reason']).toBe('superseded');
+    // No non-null token anywhere in the request the server forwarded.
+    expect(JSON.stringify(state.rpcCalls)).not.toContain('delegation-token');
+
+    const body = JSON.parse(result?.body || '{}');
+    expect(body.delegation_id).toBeDefined();
+    // Phase 1 returns the commitment, never a credential.
+    expect(body.commitment).toBeDefined();
+    expect(body.commitment_digest).toMatch(/^[0-9a-f]{64}$/);
+    expect(body.commitment_version).toBe(1);
+    expect(body.authority_credential).toBeUndefined();
+  });
+
+  it('the SQL function that now performs the write has no token parameter at all', () => {
+    // The durable half of Condition 2: the only writer on the delegation path
+    // cannot store a token, because `delegation_token` is written as the literal
+    // NULL in the function's INSERT (asserted in the migration test).
+    const sql = fs.readFileSync(
+      path.join(ROOT, 'database/migrations/015_bot_lineage_and_expiry.sql'),
+      'utf8',
+    );
+    const fn = sql.slice(sql.indexOf('CREATE OR REPLACE FUNCTION da_supersede_and_insert'));
+    expect(fn).toContain('delegation_token, allowed_kinds');
+    expect(fn).toContain('NULL, p_allowed_kinds');
+    expect(fn).not.toMatch(/p_delegation_token/);
   });
 
   it('refuses an empty allowed-kinds set, a past expiry, an over-ten-year expiry and a non-wss relay', async () => {
@@ -849,7 +1124,7 @@ describe('the six preserved actions are untouched by the additive change', () =>
     expect(JSON.parse(register?.body || '{}').error ?? '').not.toMatch(/Unsupported action/);
   });
 
-  it('the allowlist string names all nine actions exactly once', () => {
+  it('the allowlist string names all ten actions exactly once', () => {
     const source = fs.readFileSync(path.join(ROOT, 'netlify/functions/register-identity.ts'), 'utf8');
     const allowlistBlock = source.match(/'register',\s*'update'[\s\S]*?includes\(action\)/) ?? [];
     expect(allowlistBlock.length).toBe(1);
@@ -862,6 +1137,9 @@ describe('the six preserved actions are untouched by the additive change', () =>
       'agent_deploy',
       'bot_bind',
       'bot_delegate',
+      // WP-D adds exactly one string: the new action is inside this file, so S9's
+      // file count is unchanged (`09` §3.3).
+      'bot_authorize',
       'bot_approval_policy',
     ]) {
       expect(allowlistBlock[0]).toContain(`'${action}'`);
