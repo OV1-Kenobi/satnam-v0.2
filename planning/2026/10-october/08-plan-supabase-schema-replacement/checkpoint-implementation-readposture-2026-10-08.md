@@ -23,4 +23,4 @@
 
 ## Last completed step
 
-Step 9 completed — `npx tsc --noEmit` exit 0 (step 7); `npx vitest run` exit 0, 69 passed/1 skipped files, 1745 passed/3 skipped tests (step 7); 8 netlify functions and 21 production deps confirmed by direct enumeration and secret/PII scan clean (step 8); self-review done and `wp-readposture-impl-report.md` written (step 9). Next: boundary commit (step 10).
+Step 11 completed — boundary commit `0f65ee8ffc77cffed5d599795d296f6632f5310b` created on `master` (step 10); no push, no branch change. Handoff to Test & QA and Security is in the gate message (step 11). This checkpoint SHA line is post-commit metadata appended after the boundary commit and is not itself part of that commit.
