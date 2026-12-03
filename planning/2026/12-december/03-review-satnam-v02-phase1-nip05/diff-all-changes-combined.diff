@@ -1,0 +1,310 @@
+diff --git a/.env.example b/.env.example
+index 0428621..d8c4465 100644
+--- a/.env.example
++++ b/.env.example
+@@ -25,6 +25,20 @@ VITE_PYLON_RELAY=wss://pylon.openagents.com
+ # Application environment: development | staging | production
+ # VITE_APP_ENV=development
+ 
++# ΓöÇΓöÇ NIP-05 Domain Whitelist (env-config, never code defaults) ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
++# VITE_NIP05_ROOT_DOMAINS ΓÇö comma-separated root domains the client may serve
++# NIP-05 names and Lightning addresses on (subdomain forms my./our./agent.).
++# The list is env configuration, never a code default: set it in Netlify/build
++# environment. dynastic.me is shown as the new entry; the exact list is the
++# founder's deployment decision ΓÇö document the mechanism, not a prescribed list.
++# VITE_NIP05_ROOT_DOMAINS=satnam.pub,dynastic.me
++#
++# VITE_NIP05_HUMAN_BARE_ROOTS ΓÇö comma-separated roots where the BARE form
++# username@root.tld is accepted as the explicitly HUMAN classification
++# (subdomain_prefix null, distinct from my./our./agent.). Unset or empty means
++# NO bare acceptance anywhere ΓÇö listing is what controls it.
++# VITE_NIP05_HUMAN_BARE_ROOTS=dynastic.me
++
+ # ΓöÇΓöÇ Feature Flags ΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇΓöÇ
+ # Set to 'true' to enable. All disabled by default for Phase 1.
+ 
+diff --git a/docs/DEPLOYMENT.md b/docs/DEPLOYMENT.md
+index 7c3f65f..e5294f8 100644
+--- a/docs/DEPLOYMENT.md
++++ b/docs/DEPLOYMENT.md
+@@ -4,7 +4,7 @@
+ 
+ Satnam v2 is a Nostr-native PWA deployed on Netlify. It uses:
+ - **Netlify** ΓÇö static hosting, serverless functions (Γëñ8), CSP headers
+-- **Supabase** ΓÇö the v0.2 schema set applied from `database/migrations/` (`001`ΓÇô`014`; 22 tables): the NIP-05/Lightning directories, groups and agents, bot identity/delegation/approval, NFC and FROST mirrors, rate limiting, and the append-only `sign_event_audit`
++- **Supabase** ΓÇö the v0.2 schema set applied from `database/migrations/` (`001`ΓÇô`015`; 23 tables): the NIP-05/Lightning directories, groups and agents, bot identity/delegation/approval, NFC and FROST mirrors, rate limiting, the append-only `sign_event_audit`, and the Bot-Mother lineage/expiry chain (`spawn_events`)
+ - **Pylon** ΓÇö OpenAgents authenticated Nostr relay (`wss://pylon.openagents.com`)
+ - **OPFS Vault** ΓÇö client-side encrypted private key storage (no server-side key material)
+ 
+@@ -61,6 +61,8 @@ npx netlify dev
+ | `VITE_ENABLE_CASHU` | Enable Cashu eCash features | `false` |
+ | `VITE_ENABLE_NIP90` | Enable NIP-90 DVM marketplace | `false` |
+ | `VITE_ENABLE_FROST` | Enable FROST group keys (`@frostr/bifrost`) | `false` |
++| `VITE_NIP05_ROOT_DOMAINS` | Comma-separated NIP-05 root-domain whitelist (subdomain forms `my.`/`our.`/`agent.` are served on these roots). **Env-config, never a code default** ΓÇö the whitelist lives in the build/Netlify environment, not in code. | `satnam.pub` (code default list) |
++| `VITE_NIP05_HUMAN_BARE_ROOTS` | Comma-separated roots where the **bare form** `username@root.tld` is accepted as the explicit human classification (`subdomain_prefix: null`, distinct from `my.`/`our.`/`agent.`). Unset or empty = no bare acceptance anywhere ΓÇö the listing controls it. Netlify functions read the same variable server-side (`NIP05_HUMAN_BARE_ROOTS` server alias also honored). | ΓÇö (no bare acceptance) |
+ ### Security Note
+ 
+ `SUPABASE_SERVICE_ROLE_KEY` bypasses Supabase RLS. It is only used in Netlify functions (server-side). Never set it in `VITE_*` variables or expose it to the client bundle.
+@@ -76,17 +78,17 @@ npx netlify dev
+ 
+ ### 3.2 Apply the Schema Migrations
+ 
+-The v0.2 schema is the committed migration set in `database/migrations/` ΓÇö files `001_v2_schema.sql` through `014_sign_event_audit_append_only.sql`. There is **no automatic migration application**: the only CI workflow (`.github/workflows/ci.yml`) runs the security invariants, the TypeScript typecheck, the Vitest tests, and the production build; it applies no SQL. `package.json` carries no migration or database script, and there is no `supabase/` migrations directory. The migrations are applied **manually by the project owner (founder-only)**, in the Supabase SQL editor or a linked `psql` session, **one file at a time in numeric order**:
++The v0.2 schema is the committed migration set in `database/migrations/` ΓÇö files `001_v2_schema.sql` through `015_bot_lineage_and_expiry.sql`. There is **no automatic migration application**: the only CI workflow (`.github/workflows/ci.yml`) runs the security invariants, the TypeScript typecheck, the Vitest tests, and the production build; it applies no SQL. `package.json` carries no migration or database script, and there is no `supabase/` migrations directory. The migrations are applied **manually by the project owner (founder-only)**, in the Supabase SQL editor or a linked `psql` session, **one file at a time in numeric order**:
+ 
+ ```text
+-001 -> 002 -> 003 -> 004 -> 005 -> 006 -> 007 -> 008 -> 009 -> 010 -> 011 -> 012 -> 013 -> 014
++001 -> 002 -> 003 -> 004 -> 005 -> 006 -> 007 -> 008 -> 009 -> 010 -> 011 -> 012 -> 013 -> 014 -> 015
+ ```
+ 
+ Keep an applied-state record (file name, time applied, result) as you go. The corpus is **not idempotent**: a re-run of `001`, `002`, `008`, `010`, or `011` fails on its unguarded `ADD CONSTRAINT` / `CREATE POLICY` / `CREATE TRIGGER`, so if a file fails part-way, fix the cause and re-run **only that file**. Each file wraps its statements in its own `BEGIN; ΓÇª COMMIT;`.
+ 
+ Migrations `008`, `009`, `010`, and `011` **no longer carry the `DRAFT FOR REVIEW ONLY ΓÇö DO NOT APPLY` banner**. The founder lifted that gate by decision on **2026-10-08** (D5.2), and after the **2026-10-22** readiness review of `008` and `009` the four files carry an approval marker recording the lift, the review, and the condition below. **Condition C1 is operational and binding: `008` is never applied without `013` in the same window.** `008` creates `nfc_issuer_public_read` and `nfc_cards_public_read`; only `013` drops them, so an apply that stops between `011` and `013` leaves card inventory, owner pubkeys and group ids readable by anyone holding the anon key. `015` is outside that lift: it still carries its own banner and no founder decision has named it for apply authority.
+ 
+-The migrations create **22 tables** in the `public` schema:
++The migrations create **23 tables** in the `public` schema:
+ 
+ - **Unified NIP-05 / Lightning directory** ΓÇö `nip05_identifiers`, `lightning_addresses` (`001`; categorised in `002`/`004` by subdomain prefix `my`/`our`/`agent` plus a whitelisted root domain).
+ 
+@@ -102,12 +104,23 @@ The migrations create **22 tables** in the `public` schema:
+ 
+ - **Audit** ΓÇö `sign_event_audit` (`011`).
+ 
+-Helper functions defined by the migrations: `update_updated_at_column()` and `cleanup_expired_reservations()` (`001`), `increment_rate_limit(...)` (`007`), `text_array_all_match(...)` (`010`), and `sign_event_audit_append_only()` (`014`).
++- **Bot lineage/expiry** ΓÇö `spawn_events` (`015`, append-only birth/death chain; see the migration `015` note below).
++
++Helper functions defined by the migrations: `update_updated_at_column()` and `cleanup_expired_reservations()` (`001`), `increment_rate_limit(...)` (`007`), `text_array_all_match(...)` (`010`), `sign_event_audit_append_only()` (`014`), `spawn_events_append_only()` and `da_supersede_and_insert(...)` (`015`).
+ 
+ **Read posture (migration `013`).** `013_read_posture_service_only.sql` makes the formerly public-read tables **service-only**: it drops the eight surviving `FOR SELECT USING (true)` RLS policies and revokes table privileges from `anon` and `authenticated` on `nip05_identifiers`, `lightning_addresses`, `groups`, `group_members`, `agent_profiles`, `issuer_registry`, `nfc_issuer`, and `nfc_cards`. Every shipped Netlify function read uses the **service-role key**, so no shipped path needs a public read. Consequence to know: a non-production setup that supplies only the anon key would read zero rows from those tables.
+ 
+ **Append-only audit (migration `014`).** `014_sign_event_audit_append_only.sql` installs a `BEFORE UPDATE OR DELETE` (row) trigger and a `BEFORE TRUNCATE` (statement) trigger on `sign_event_audit`; both raise `restrict_violation`. The audit trail is therefore append-only at the database level, including for the service role.
+ 
++**Bot lineage/expiry (migration `015`).** `015_bot_lineage_and_expiry.sql` (plan `22-plan-bot-mother-lineage-expiry-build`, WP-A) adds the Bot-Mother lineage and expiry objects. **Status: `015` still carries its own `DRAFT FOR REVIEW ONLY ΓÇö DO NOT APPLY` banner ΓÇö it has never been through a PostgreSQL engine and is outside the 2026-10-08 banner lift; applying it is a separate founder-gated step whose named pre-apply condition is the parse-and-execute check on a disposable instance (including the B1 deferred-FK and B2 withdrawal-refusal live assertions) per the migration's own operator checklist.** What it adds, from the migration's own header and objects:
++
++- `expires_at` on `nostr_identity_bindings` (offspring rows require it; CHECK against `created_at`; partial index `idx_nib_expiry`).
++- `spawn_events` ΓÇö one table, the append-only birth/death chain: each row's `row_hash` commits to the domain tag, the predecessor hash and the eleven-member row payload; `row_version` (smallint, NOT NULL, constrained to 1, no default) is part of the published hash; `group_id` is `ON DELETE RESTRICT` (a group that has lineage cannot be deleted); chain/birth/tombstone unique indexes (`se_chain_unique`, `se_birth_once`, `se_tombstone_once`) plus group/binding/subject sequence indexes; row-level security with the `se_service_only` policy (service-role only, matching the `013` posture); append-only enforcement via the `se_append_only` row trigger and `se_no_truncate` statement trigger (both raise `restrict_violation`, like `014`).
++- D-2 supersession on `delegated_authority`: `superseded_by` self-FK (`ON DELETE RESTRICT`, `DEFERRABLE INITIALLY DEFERRED` ΓÇö the deferral is what makes the update-then-insert rotation order valid), `superseded_at`, the `da_one_active_per_delegatee` partial unique index (at most one live delegation per group/delegatee), and the iff-constraints tying reason to successor presence.
++- The atomic supersession writer `da_supersede_and_insert(...)` (SECURITY INVOKER, `FOR UPDATE`-serialised) and the `spawn_events_append_only()` guard function.
++
++**Succession kinds (from the migration's own vocabulary):** a delegation ends as `superseded` (scheduled rotation ΓÇö carries a successor via `superseded_by`), `compromised` (replacement, no successor), or `withdrawn` (ended, no replacement). `withdrawn` is admitted in the column vocabulary but **refused by this migration's only writer** ΓÇö `da_supersede_and_insert` raises `feature_not_supported` (SQLSTATE `0A000`) and writes nothing; a revoke-only withdrawal path is deferred to a later change-group and is not part of `015`.
++
+ ### 3.3 Verify Schema
+ 
+ ```sql
+diff --git a/netlify/functions/nip05-resolver.ts b/netlify/functions/nip05-resolver.ts
+index 94929b2..b65a5af 100644
+--- a/netlify/functions/nip05-resolver.ts
++++ b/netlify/functions/nip05-resolver.ts
+@@ -99,7 +99,7 @@ function getClientIP(headers: Record<string, string | undefined>): string {
+ // e.g. alice@my.satnam.pub, myfamily@our.satnam.pub, bot@agent.satnam.pub
+ // ============================================================================
+ 
+-function parseNip05(nip05: string): { username: string; subdomain_prefix: string; root_domain: string } {
++function parseNip05(nip05: string): { username: string; subdomain_prefix: string | null; root_domain: string } {
+   const parts = nip05.split("@");
+   if (parts.length !== 2 || !parts[0] || !parts[1]) {
+     throw new Error("Invalid NIP-05 format; expected username@subdomain.root");
+@@ -107,11 +107,29 @@ function parseNip05(nip05: string): { username: string; subdomain_prefix: string
+   const username = parts[0].toLowerCase();
+   const domain = parts[1].toLowerCase();
+   const domainParts = domain.split(".");
+-  if (domainParts.length < 3) {
+-    throw new Error("Invalid NIP-05 domain; expected subdomain.root (e.g. my.satnam.pub)");
++  if (domainParts.length < 2) {
++    throw new Error("Invalid NIP-05 domain; expected subdomain.root (e.g. my.satnam.pub) or a listed bare root");
+   }
+   const root_domain = domainParts.slice(-2).join(".");
+   const subdomain_prefix = domainParts.slice(0, -2).join(".");
++  if (domainParts.length === 2) {
++    // Phase 1 (2026-12-03): bare-root human form username@root.tld. Accepted
++    // ONLY when the root is on the human-bare list (server env), mirroring the
++    // whitelist's NIP05_* / VITE_* dual-read pattern. subdomain_prefix is
++    // explicitly null ΓÇö distinct from my/our/agent.
++    const humanBareRoots = (
++      process.env.NIP05_HUMAN_BARE_ROOTS ||
++      process.env.VITE_NIP05_HUMAN_BARE_ROOTS ||
++      ""
++    )
++      .split(",")
++      .map((d) => d.trim().toLowerCase())
++      .filter(Boolean);
++    if (!humanBareRoots.includes(root_domain)) {
++      throw new Error(`Invalid NIP-05 domain; bare roots require listing in VITE_NIP05_HUMAN_BARE_ROOTS (got ${root_domain})`);
++    }
++    return { username, subdomain_prefix: null, root_domain };
++  }
+   if (!['my','our','agent'].includes(subdomain_prefix)) {
+     throw new Error(`Invalid subdomain prefix: ${subdomain_prefix} (expected my/our/agent)`);
+   }
+@@ -156,7 +174,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
+   }
+ 
+   let username: string;
+-  let subdomain_prefix: string;
++  let subdomain_prefix: string | null;
+   let root_domain: string;
+   try {
+     ({ username, subdomain_prefix, root_domain } = parseNip05(nip05));
+@@ -179,7 +197,19 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
+     .split(",")
+     .map((d) => d.trim().toLowerCase());
+ 
+-  if (!ownedRoots.includes(root_domain)) {
++  // Phase 1 (2026-12-03): a bare-root human lookup (subdomain_prefix === null)
++  // is served when the root is on the human-bare list, mirroring the same
++  // NIP05_* / VITE_* dual-read pattern used by ownedRoots above.
++  const humanBareRoots = (
++    process.env.NIP05_HUMAN_BARE_ROOTS ||
++    process.env.VITE_NIP05_HUMAN_BARE_ROOTS ||
++    ""
++  )
++    .split(",")
++    .map((d) => d.trim().toLowerCase())
++    .filter(Boolean);
++
++  if (!ownedRoots.includes(root_domain) && !(subdomain_prefix === null && humanBareRoots.includes(root_domain))) {
+     return errorResponse(
+       404,
+       `Root domain ${root_domain} not served by this resolver`,
+@@ -191,11 +221,16 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
+     const supabase = getSupabase();
+ 
+     // Query nip05_identifiers ΓÇö unified table with subdomain_prefix + root_domain (004)
+-    const { data, error } = await supabase
++    // Phase 1: bare form queries subdomain_prefix IS NULL.
++    let query = supabase
+       .from("nip05_identifiers")
+       .select("username, pubkey")
+-      .eq("username", username)
+-      .eq("subdomain_prefix", subdomain_prefix)
++      .eq("username", username);
++    query =
++      subdomain_prefix === null
++        ? query.is("subdomain_prefix", null)
++        : query.eq("subdomain_prefix", subdomain_prefix);
++    const { data, error } = await query
+       .eq("root_domain", root_domain)
+       .eq("is_active", true)
+       .maybeSingle();
+diff --git a/src/lib/identity/domain-whitelist.ts b/src/lib/identity/domain-whitelist.ts
+index 05ca296..f9feb62 100644
+--- a/src/lib/identity/domain-whitelist.ts
++++ b/src/lib/identity/domain-whitelist.ts
+@@ -26,14 +26,18 @@ export type SubdomainPrefix = (typeof SUBDOMAIN_ALLOW)[number];
+ const ROOT_REGEX = /^[a-z0-9][a-z0-9\-.]{1,253}$/;
+ 
+ function parseConfiguredRoots(): string[] {
++  // Env access uses the DIRECT import.meta.env.VITE_X form (no TS cast):
++  // (a) Vite build statically replaces the exact `import.meta.env.VITE_X`
++  //     expression, and (b) vitest's SsrReplacerPlugin rewrites it to the
++  //     process.env proxy so tests can drive it. The previous
++  //     `(import.meta as ImportMeta & {...}).env?.VITE_X` cast pattern was
++  //     compiled to an EMPTY define object in the production bundle
++  //     (`Ne={}` in dist ΓÇö VITE_NIP05_ROOT_DOMAINS was never read there);
++  //     see phase1 report finding F-1.
+   const raw =
+-    (typeof import.meta !== 'undefined' &&
+-      (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
+-        ?.VITE_NIP05_ROOT_DOMAINS) ||
++    (typeof import.meta !== 'undefined' && import.meta.env.VITE_NIP05_ROOT_DOMAINS) ||
+     // Back-compat: old VITE_NIP05_DOMAINS still honored as root list
+-    (typeof import.meta !== 'undefined' &&
+-      (import.meta as ImportMeta & { env?: Record<string, string | undefined> }).env
+-        ?.VITE_NIP05_DOMAINS) ||
++    (typeof import.meta !== 'undefined' && import.meta.env.VITE_NIP05_DOMAINS) ||
+     '';
+   const configured = (raw as string)
+     .split(',')
+@@ -42,13 +46,39 @@ function parseConfiguredRoots(): string[] {
+   return configured.length > 0 ? [...new Set([DEFAULT_PRIMARY_ROOT, ...configured])] : [...ROOT_WHITELIST_DEFAULT];
+ }
+ 
++/**
++ * Bare-root human list (Phase 1, 2026-12-03): comma-separated root domains on
++ * which the BARE form username@root.tld is accepted as an explicitly HUMAN
++ * classification. Parsed exactly like parseConfiguredRoots() mechanics
++ * (comma-split, trim, lowercase, ROOT_REGEX-validated) with ONE deliberate
++ * difference: NO default roots are injected ΓÇö an unset/empty env yields an
++ * EMPTY list, so the bare form is never accepted without an explicit listing
++ * (pre-registered test T2: no silent widening). Cached alongside the root
++ * whitelist and cleared by the same resetDomainWhitelistCache().
++ */
++function parseConfiguredHumanBareRoots(): string[] {
++  const raw =
++    (typeof import.meta !== 'undefined' && import.meta.env.VITE_NIP05_HUMAN_BARE_ROOTS) || '';
++  return (raw as string)
++    .split(',')
++    .map((d: string) => d.trim().toLowerCase())
++    .filter((d: string) => ROOT_REGEX.test(d));
++}
++
+ let cachedRoots: string[] | null = null;
++let cachedHumanBareRoots: string[] | null = null;
+ 
+ export function getWhitelistedRoots(): string[] {
+   if (!cachedRoots) cachedRoots = parseConfiguredRoots();
+   return cachedRoots;
+ }
+ 
++/** Root domains where the bare username@root.tld human form is accepted. */
++export function getHumanBareRoots(): string[] {
++  if (!cachedHumanBareRoots) cachedHumanBareRoots = parseConfiguredHumanBareRoots();
++  return cachedHumanBareRoots;
++}
++
+ /** @deprecated ΓÇö use getWhitelistedRoots() + SUBDOMAIN_ALLOW */
+ export function getWhitelistedDomains(): string[] {
+   const roots = getWhitelistedRoots();
+@@ -72,24 +102,39 @@ export function isWhitelistedRoot(root: string): boolean {
+   return getWhitelistedRoots().includes(root.trim().toLowerCase());
+ }
+ 
++/** True when the two-part root itself carries the bare human classification. */
++export function isHumanBareRoot(root: string): boolean {
++  return getHumanBareRoots().includes(root.trim().toLowerCase());
++}
++
+ /** True when a domain may be used for NIP-05 names and Lightning addresses. */
+ export function isWhitelistedDomain(domain: string): boolean {
+   const normalized = domain.trim().toLowerCase();
+   const parts = normalized.split('.');
+-  if (parts.length < 3) return false;
++  if (parts.length < 2) return false;
++  // Two-part domain (bare root): accepted ONLY when the root itself is on the
++  // VITE_NIP05_HUMAN_BARE_ROOTS list. Never auto-accepted via the code defaults.
++  if (parts.length === 2) return isHumanBareRoot(normalized);
+   const root = parts.slice(-2).join('.');
+   const sub = parts.slice(0, -2).join('.');
+   return isValidSubdomain(sub) && isWhitelistedRoot(root);
+ }
+ 
+-export function parseNip05(full: string): { username: string; subdomain_prefix: SubdomainPrefix; root_domain: string } | null {
++export function parseNip05(full: string): { username: string; subdomain_prefix: SubdomainPrefix | null; root_domain: string } | null {
+   const at = full.indexOf('@');
+   if (at === -1) return null;
+   const username = full.slice(0, at).trim().toLowerCase();
+   const domain = full.slice(at + 1).trim().toLowerCase();
+   const parts = domain.split('.');
+-  if (parts.length < 3) return null;
++  if (parts.length < 2) return null;
+   const root = parts.slice(-2).join('.');
++  // Bare-root human form (Phase 1): username@root.tld. subdomain_prefix is
++  // explicitly null ΓÇö a classification DISTINCT from the my./our./agent.
++  // subdomain forms. Accepted ONLY when the root is on the human-bare list.
++  if (parts.length === 2) {
++    if (!username || !isHumanBareRoot(root)) return null;
++    return { username, subdomain_prefix: null, root_domain: root };
++  }
+   const sub = parts.slice(0, -2).join('.') as SubdomainPrefix;
+   if (!username || !isValidSubdomain(sub) || !isWhitelistedRoot(root)) return null;
+   return { username, subdomain_prefix: sub, root_domain: root };
+@@ -108,7 +153,8 @@ export function resolveRequestedCategorized(params: { username: string; subdomai
+   return `${params.username}@${params.subdomain_prefix}.${params.root_domain}`;
+ }
+ 
+-/** Test seam: clear the memoized whitelist so env changes are picked up. */
++/** Test seam: clear the memoized whitelists (root + human-bare) so env changes are picked up. */
+ export function resetDomainWhitelistCache(): void {
+   cachedRoots = null;
++  cachedHumanBareRoots = null;
+ }

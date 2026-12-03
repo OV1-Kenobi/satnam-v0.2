@@ -1,0 +1,95 @@
+diff --git a/netlify/functions/nip05-resolver.ts b/netlify/functions/nip05-resolver.ts
+index 94929b2..b65a5af 100644
+--- a/netlify/functions/nip05-resolver.ts
++++ b/netlify/functions/nip05-resolver.ts
+@@ -99,7 +99,7 @@ function getClientIP(headers: Record<string, string | undefined>): string {
+ // e.g. alice@my.satnam.pub, myfamily@our.satnam.pub, bot@agent.satnam.pub
+ // ============================================================================
+ 
+-function parseNip05(nip05: string): { username: string; subdomain_prefix: string; root_domain: string } {
++function parseNip05(nip05: string): { username: string; subdomain_prefix: string | null; root_domain: string } {
+   const parts = nip05.split("@");
+   if (parts.length !== 2 || !parts[0] || !parts[1]) {
+     throw new Error("Invalid NIP-05 format; expected username@subdomain.root");
+@@ -107,11 +107,29 @@ function parseNip05(nip05: string): { username: string; subdomain_prefix: string
+   const username = parts[0].toLowerCase();
+   const domain = parts[1].toLowerCase();
+   const domainParts = domain.split(".");
+-  if (domainParts.length < 3) {
+-    throw new Error("Invalid NIP-05 domain; expected subdomain.root (e.g. my.satnam.pub)");
++  if (domainParts.length < 2) {
++    throw new Error("Invalid NIP-05 domain; expected subdomain.root (e.g. my.satnam.pub) or a listed bare root");
+   }
+   const root_domain = domainParts.slice(-2).join(".");
+   const subdomain_prefix = domainParts.slice(0, -2).join(".");
++  if (domainParts.length === 2) {
++    // Phase 1 (2026-12-03): bare-root human form username@root.tld. Accepted
++    // ONLY when the root is on the human-bare list (server env), mirroring the
++    // whitelist's NIP05_* / VITE_* dual-read pattern. subdomain_prefix is
++    // explicitly null ΓÇö distinct from my/our/agent.
++    const humanBareRoots = (
++      process.env.NIP05_HUMAN_BARE_ROOTS ||
++      process.env.VITE_NIP05_HUMAN_BARE_ROOTS ||
++      ""
++    )
++      .split(",")
++      .map((d) => d.trim().toLowerCase())
++      .filter(Boolean);
++    if (!humanBareRoots.includes(root_domain)) {
++      throw new Error(`Invalid NIP-05 domain; bare roots require listing in VITE_NIP05_HUMAN_BARE_ROOTS (got ${root_domain})`);
++    }
++    return { username, subdomain_prefix: null, root_domain };
++  }
+   if (!['my','our','agent'].includes(subdomain_prefix)) {
+     throw new Error(`Invalid subdomain prefix: ${subdomain_prefix} (expected my/our/agent)`);
+   }
+@@ -156,7 +174,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
+   }
+ 
+   let username: string;
+-  let subdomain_prefix: string;
++  let subdomain_prefix: string | null;
+   let root_domain: string;
+   try {
+     ({ username, subdomain_prefix, root_domain } = parseNip05(nip05));
+@@ -179,7 +197,19 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
+     .split(",")
+     .map((d) => d.trim().toLowerCase());
+ 
+-  if (!ownedRoots.includes(root_domain)) {
++  // Phase 1 (2026-12-03): a bare-root human lookup (subdomain_prefix === null)
++  // is served when the root is on the human-bare list, mirroring the same
++  // NIP05_* / VITE_* dual-read pattern used by ownedRoots above.
++  const humanBareRoots = (
++    process.env.NIP05_HUMAN_BARE_ROOTS ||
++    process.env.VITE_NIP05_HUMAN_BARE_ROOTS ||
++    ""
++  )
++    .split(",")
++    .map((d) => d.trim().toLowerCase())
++    .filter(Boolean);
++
++  if (!ownedRoots.includes(root_domain) && !(subdomain_prefix === null && humanBareRoots.includes(root_domain))) {
+     return errorResponse(
+       404,
+       `Root domain ${root_domain} not served by this resolver`,
+@@ -191,11 +221,16 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
+     const supabase = getSupabase();
+ 
+     // Query nip05_identifiers ΓÇö unified table with subdomain_prefix + root_domain (004)
+-    const { data, error } = await supabase
++    // Phase 1: bare form queries subdomain_prefix IS NULL.
++    let query = supabase
+       .from("nip05_identifiers")
+       .select("username, pubkey")
+-      .eq("username", username)
+-      .eq("subdomain_prefix", subdomain_prefix)
++      .eq("username", username);
++    query =
++      subdomain_prefix === null
++        ? query.is("subdomain_prefix", null)
++        : query.eq("subdomain_prefix", subdomain_prefix);
++    const { data, error } = await query
+       .eq("root_domain", root_domain)
+       .eq("is_active", true)
+       .maybeSingle();
