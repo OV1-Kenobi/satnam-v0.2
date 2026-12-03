@@ -4,7 +4,7 @@
 
 Satnam v2 is a Nostr-native PWA deployed on Netlify. It uses:
 - **Netlify** — static hosting, serverless functions (≤8), CSP headers
-- **Supabase** — the v0.2 schema set applied from `database/migrations/` (`001`–`014`; 22 tables): the NIP-05/Lightning directories, groups and agents, bot identity/delegation/approval, NFC and FROST mirrors, rate limiting, and the append-only `sign_event_audit`
+- **Supabase** — the v0.2 schema set applied from `database/migrations/` (`001`–`015`; 23 tables): the NIP-05/Lightning directories, groups and agents, bot identity/delegation/approval, NFC and FROST mirrors, rate limiting, the append-only `sign_event_audit`, and the Bot-Mother lineage/expiry chain (`spawn_events`)
 - **Pylon** — OpenAgents authenticated Nostr relay (`wss://pylon.openagents.com`)
 - **OPFS Vault** — client-side encrypted private key storage (no server-side key material)
 
@@ -61,6 +61,8 @@ npx netlify dev
 | `VITE_ENABLE_CASHU` | Enable Cashu eCash features | `false` |
 | `VITE_ENABLE_NIP90` | Enable NIP-90 DVM marketplace | `false` |
 | `VITE_ENABLE_FROST` | Enable FROST group keys (`@frostr/bifrost`) | `false` |
+| `VITE_NIP05_ROOT_DOMAINS` | Comma-separated NIP-05 root-domain whitelist (subdomain forms `my.`/`our.`/`agent.` are served on these roots). **Env-config, never a code default** — the whitelist lives in the build/Netlify environment, not in code. | `satnam.pub` (code default list) |
+| `VITE_NIP05_HUMAN_BARE_ROOTS` | Comma-separated roots where the **bare form** `username@root.tld` is accepted as the explicit human classification (`subdomain_prefix: null`, distinct from `my.`/`our.`/`agent.`). Unset or empty = no bare acceptance anywhere — the listing controls it. Netlify functions read the same variable server-side (`NIP05_HUMAN_BARE_ROOTS` server alias also honored). | — (no bare acceptance) |
 ### Security Note
 
 `SUPABASE_SERVICE_ROLE_KEY` bypasses Supabase RLS. It is only used in Netlify functions (server-side). Never set it in `VITE_*` variables or expose it to the client bundle.
@@ -76,17 +78,17 @@ npx netlify dev
 
 ### 3.2 Apply the Schema Migrations
 
-The v0.2 schema is the committed migration set in `database/migrations/` — files `001_v2_schema.sql` through `014_sign_event_audit_append_only.sql`. There is **no automatic migration application**: the only CI workflow (`.github/workflows/ci.yml`) runs the security invariants, the TypeScript typecheck, the Vitest tests, and the production build; it applies no SQL. `package.json` carries no migration or database script, and there is no `supabase/` migrations directory. The migrations are applied **manually by the project owner (founder-only)**, in the Supabase SQL editor or a linked `psql` session, **one file at a time in numeric order**:
+The v0.2 schema is the committed migration set in `database/migrations/` — files `001_v2_schema.sql` through `015_bot_lineage_and_expiry.sql`. There is **no automatic migration application**: the only CI workflow (`.github/workflows/ci.yml`) runs the security invariants, the TypeScript typecheck, the Vitest tests, and the production build; it applies no SQL. `package.json` carries no migration or database script, and there is no `supabase/` migrations directory. The migrations are applied **manually by the project owner (founder-only)**, in the Supabase SQL editor or a linked `psql` session, **one file at a time in numeric order**:
 
 ```text
-001 -> 002 -> 003 -> 004 -> 005 -> 006 -> 007 -> 008 -> 009 -> 010 -> 011 -> 012 -> 013 -> 014
+001 -> 002 -> 003 -> 004 -> 005 -> 006 -> 007 -> 008 -> 009 -> 010 -> 011 -> 012 -> 013 -> 014 -> 015
 ```
 
 Keep an applied-state record (file name, time applied, result) as you go. The corpus is **not idempotent**: a re-run of `001`, `002`, `008`, `010`, or `011` fails on its unguarded `ADD CONSTRAINT` / `CREATE POLICY` / `CREATE TRIGGER`, so if a file fails part-way, fix the cause and re-run **only that file**. Each file wraps its statements in its own `BEGIN; … COMMIT;`.
 
 Migrations `008`, `009`, `010`, and `011` **no longer carry the `DRAFT FOR REVIEW ONLY — DO NOT APPLY` banner**. The founder lifted that gate by decision on **2026-10-08** (D5.2), and after the **2026-10-22** readiness review of `008` and `009` the four files carry an approval marker recording the lift, the review, and the condition below. **Condition C1 is operational and binding: `008` is never applied without `013` in the same window.** `008` creates `nfc_issuer_public_read` and `nfc_cards_public_read`; only `013` drops them, so an apply that stops between `011` and `013` leaves card inventory, owner pubkeys and group ids readable by anyone holding the anon key. `015` is outside that lift: it still carries its own banner and no founder decision has named it for apply authority.
 
-The migrations create **22 tables** in the `public` schema:
+The migrations create **23 tables** in the `public` schema:
 
 - **Unified NIP-05 / Lightning directory** — `nip05_identifiers`, `lightning_addresses` (`001`; categorised in `002`/`004` by subdomain prefix `my`/`our`/`agent` plus a whitelisted root domain).
 
@@ -102,11 +104,22 @@ The migrations create **22 tables** in the `public` schema:
 
 - **Audit** — `sign_event_audit` (`011`).
 
-Helper functions defined by the migrations: `update_updated_at_column()` and `cleanup_expired_reservations()` (`001`), `increment_rate_limit(...)` (`007`), `text_array_all_match(...)` (`010`), and `sign_event_audit_append_only()` (`014`).
+- **Bot lineage/expiry** — `spawn_events` (`015`, append-only birth/death chain; see the migration `015` note below).
+
+Helper functions defined by the migrations: `update_updated_at_column()` and `cleanup_expired_reservations()` (`001`), `increment_rate_limit(...)` (`007`), `text_array_all_match(...)` (`010`), `sign_event_audit_append_only()` (`014`), `spawn_events_append_only()` and `da_supersede_and_insert(...)` (`015`).
 
 **Read posture (migration `013`).** `013_read_posture_service_only.sql` makes the formerly public-read tables **service-only**: it drops the eight surviving `FOR SELECT USING (true)` RLS policies and revokes table privileges from `anon` and `authenticated` on `nip05_identifiers`, `lightning_addresses`, `groups`, `group_members`, `agent_profiles`, `issuer_registry`, `nfc_issuer`, and `nfc_cards`. Every shipped Netlify function read uses the **service-role key**, so no shipped path needs a public read. Consequence to know: a non-production setup that supplies only the anon key would read zero rows from those tables.
 
 **Append-only audit (migration `014`).** `014_sign_event_audit_append_only.sql` installs a `BEFORE UPDATE OR DELETE` (row) trigger and a `BEFORE TRUNCATE` (statement) trigger on `sign_event_audit`; both raise `restrict_violation`. The audit trail is therefore append-only at the database level, including for the service role.
+
+**Bot lineage/expiry (migration `015`).** `015_bot_lineage_and_expiry.sql` (plan `22-plan-bot-mother-lineage-expiry-build`, WP-A) adds the Bot-Mother lineage and expiry objects. **Status: `015` still carries its own `DRAFT FOR REVIEW ONLY — DO NOT APPLY` banner — it has never been through a PostgreSQL engine and is outside the 2026-10-08 banner lift; applying it is a separate founder-gated step whose named pre-apply condition is the parse-and-execute check on a disposable instance (including the B1 deferred-FK and B2 withdrawal-refusal live assertions) per the migration's own operator checklist.** What it adds, from the migration's own header and objects:
+
+- `expires_at` on `nostr_identity_bindings` (offspring rows require it; CHECK against `created_at`; partial index `idx_nib_expiry`).
+- `spawn_events` — one table, the append-only birth/death chain: each row's `row_hash` commits to the domain tag, the predecessor hash and the eleven-member row payload; `row_version` (smallint, NOT NULL, constrained to 1, no default) is part of the published hash; `group_id` is `ON DELETE RESTRICT` (a group that has lineage cannot be deleted); chain/birth/tombstone unique indexes (`se_chain_unique`, `se_birth_once`, `se_tombstone_once`) plus group/binding/subject sequence indexes; row-level security with the `se_service_only` policy (service-role only, matching the `013` posture); append-only enforcement via the `se_append_only` row trigger and `se_no_truncate` statement trigger (both raise `restrict_violation`, like `014`).
+- D-2 supersession on `delegated_authority`: `superseded_by` self-FK (`ON DELETE RESTRICT`, `DEFERRABLE INITIALLY DEFERRED` — the deferral is what makes the update-then-insert rotation order valid), `superseded_at`, the `da_one_active_per_delegatee` partial unique index (at most one live delegation per group/delegatee), and the iff-constraints tying reason to successor presence.
+- The atomic supersession writer `da_supersede_and_insert(...)` (SECURITY INVOKER, `FOR UPDATE`-serialised) and the `spawn_events_append_only()` guard function.
+
+**Succession kinds (from the migration's own vocabulary):** a delegation ends as `superseded` (scheduled rotation — carries a successor via `superseded_by`), `compromised` (replacement, no successor), or `withdrawn` (ended, no replacement). `withdrawn` is admitted in the column vocabulary but **refused by this migration's only writer** — `da_supersede_and_insert` raises `feature_not_supported` (SQLSTATE `0A000`) and writes nothing; a revoke-only withdrawal path is deferred to a later change-group and is not part of `015`.
 
 ### 3.3 Verify Schema
 
