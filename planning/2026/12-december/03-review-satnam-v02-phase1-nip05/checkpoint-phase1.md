@@ -6,7 +6,7 @@
 - repo: C:\Users\ov1kn\Documents\satnam-v0.2 (ACTIVE clone; master; never superseded clones or satnam_pub)
 - artifactOutputDir: C:\Users\ov1kn\Documents\satnam-v0.2\planning\2026\12-december\03-review-satnam-v02-phase1-nip05\
 - childPids: []
-- last completed step: FOLLOW-UP resumed (founder-approved: commit item 1 incl. F-1, Phase 2 queue items 3-4). Pre-change verification recorded: HEAD=f433522 (unchanged), 1 unpushed (known), the 4 modified files + tests/lib/identity-nip05-bare-roots.test.ts still uncommitted; planning folder has 9 files incl. phase1-founder-review-2026-12-03.md (exists on disk — created after my Phase 1 close; read in full: matches my report + independent security review, findings A/B/C present). Next: full gate fresh, then phase2 queue record, then boundary commits.
+- last completed step: FOLLOW-UP COMPLETE — gates fresh all-six pass (integration self-skipped verbatim); commit 1 = 0edfc13 (5 boundary files incl. F-1); commit 2 = bb5df63 (10 planning records incl. phase2-queue-record-2026-12-03.md); nothing pushed (push = separate founder decision); post-commit records follow as a third small docs commit per Phase 0 precedent.
 
 ## Ordered steps
 
