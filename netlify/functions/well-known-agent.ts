@@ -87,6 +87,7 @@ function checkRateLimit(ip: string): boolean {
 
 function getClientIP(headers: Record<string, string | undefined>): string {
   return (
+    (headers['x-nf-client-connection-ip'] || '').trim() ||
     ((headers['x-forwarded-for'] || '').split(',')[0] ?? '').trim() ||
     (headers['x-real-ip'] ?? 'unknown')
   );

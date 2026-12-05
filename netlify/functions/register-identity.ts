@@ -58,17 +58,34 @@ const NIP05_DOMAIN = process.env.NIP05_DOMAIN || process.env.VITE_NIP05_DOMAIN |
 // 004 (2026-08-25): unified categorizer — my.* = human, our.* = family/group, agent.* = agent
 // Whitelist is root_domain ONLY (config-not-code via NIP05_ROOT_DOMAINS). Subdomain is code allow-list.
 const DEFAULT_ROOT_DOMAIN = process.env.NIP05_ROOT_DOMAIN || process.env.NIP05_DOMAIN || process.env.VITE_NIP05_ROOT_DOMAIN || process.env.VITE_NIP05_DOMAIN || 'satnam.pub';
-const ROOT_WHITELIST = new Set(
-  (
-    process.env.NIP05_ROOT_DOMAINS ||
-    process.env.NIP05_DOMAINS ||
-    process.env.VITE_NIP05_ROOT_DOMAINS ||
-    process.env.VITE_NIP05_DOMAINS ||
-    'satnam.pub,openagents.com,sovereignhybridcompute.com'
-  )
-    .split(',')
-    .map((d) => d.trim().toLowerCase())
-);
+function getHumanBareRoots(): Set<string> {
+  return new Set(
+    (
+      process.env.NIP05_HUMAN_BARE_ROOTS ||
+      process.env.VITE_NIP05_HUMAN_BARE_ROOTS ||
+      ''
+    )
+      .split(',')
+      .map((d) => d.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
+function getRootWhitelist(): Set<string> {
+  return new Set(
+    (
+      process.env.NIP05_ROOT_DOMAINS ||
+      process.env.NIP05_DOMAINS ||
+      process.env.VITE_NIP05_ROOT_DOMAINS ||
+      process.env.VITE_NIP05_DOMAINS ||
+      'satnam.pub,openagents.com,sovereignhybridcompute.com'
+    )
+      .split(',')
+      .map((d) => d.trim().toLowerCase())
+      .filter(Boolean)
+  );
+}
+
 const SUBDOMAIN_ALLOW = new Set(['my', 'our', 'agent']);
 // Root domain format is enforced by ROOT_WHITELIST membership for auto-created rows;
 // imported LN addresses bypass the whitelist but must still be a valid host (checked via URL parsing).
@@ -76,7 +93,8 @@ const RATE_LIMIT_WINDOW_MS = 60 * 60 * 1000; // 1 hour
 const RATE_LIMIT_MAX_PER_PUBKEY = 10; // 10 registrations/hour per pubkey
 const RATE_LIMIT_WINDOW_IP_MS = 60_000; // 1 minute
 const RATE_LIMIT_MAX_IP = 20;
-const USERNAME_REGEX = /^[a-z0-9][a-z0-9_-]{1,62}[a-z0-9]$|^[a-z0-9]{1,64}$/;
+// Aligned with database/migrations/001_v2_schema.sql:43 (alphanumeric + hyphens only, no underscores)
+const USERNAME_REGEX = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]{1,64}$/;
 const MAX_USERNAME_LENGTH = 64;
 const MIN_USERNAME_LENGTH = 3;
 const LUD16_REGEX = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
@@ -87,29 +105,29 @@ const LUD16_REGEX = /^[^@\s]+@[^@\s]+\.[^@\s]+$/;
 
 // Layer 2 fix (2026-08-24): EXACT origin matching — startsWith() prefix matching
 // admitted lookalike origins such as https://satnam.pub.evil.com
-// 004: allow my./our./agent. subdomains for all whitelisted roots
-const ALLOWED_ORIGINS = new Set([
-  `https://${NIP05_DOMAIN}`,
-  `https://my.${DEFAULT_ROOT_DOMAIN}`,
-  `https://our.${DEFAULT_ROOT_DOMAIN}`,
-  `https://agent.${DEFAULT_ROOT_DOMAIN}`,
-  'https://satnam.pub',
-  'https://my.satnam.pub',
-  'https://our.satnam.pub',
-  'https://agent.satnam.pub',
-  'https://my.openagents.com',
-  'https://our.openagents.com',
-  'https://agent.openagents.com',
-  'https://my.sovereignhybridcompute.com',
-  'https://our.sovereignhybridcompute.com',
-  'https://agent.sovereignhybridcompute.com',
-  'http://localhost:5173',
-  'http://localhost:8888',
-]);
+// 004 + Phase 1: allow bare root + my./our./agent. subdomains for all whitelisted/bare roots
+function getAllowedOrigins(): Set<string> {
+  const origins = new Set<string>([
+    `https://${NIP05_DOMAIN}`,
+    `https://my.${DEFAULT_ROOT_DOMAIN}`,
+    `https://our.${DEFAULT_ROOT_DOMAIN}`,
+    `https://agent.${DEFAULT_ROOT_DOMAIN}`,
+    'http://localhost:5173',
+    'http://localhost:8888',
+  ]);
+  for (const root of new Set([...getRootWhitelist(), ...getHumanBareRoots()])) {
+    origins.add(`https://${root}`);
+    origins.add(`https://my.${root}`);
+    origins.add(`https://our.${root}`);
+    origins.add(`https://agent.${root}`);
+  }
+  return origins;
+}
 
 function corsHeaders(origin?: string): Record<string, string> {
+  const allowedOrigins = getAllowedOrigins();
   const resolvedOrigin: string =
-    origin && ALLOWED_ORIGINS.has(origin)
+    origin && allowedOrigins.has(origin)
       ? origin
       : `https://${NIP05_DOMAIN}`;
   return {
@@ -154,6 +172,7 @@ function checkIpRateLimit(ip: string): boolean {
 
 function getClientIP(headers: Record<string, string | undefined>): string {
   return (
+    (headers['x-nf-client-connection-ip'] || '').trim() ||
     ((headers['x-forwarded-for'] || '').split(',')[0] ?? '').trim() ||
     (headers['x-real-ip'] ?? 'unknown')
   );
@@ -620,14 +639,17 @@ async function loadBirthRow(
   }
   if (!data) return null;
   const row = data as { seq?: unknown; row_hash?: unknown; spec_hash?: unknown };
+  // PostgreSQL BIGSERIAL (INT8) is returned as a string by @neondatabase/serverless.
+  const seq = Number(row.seq);
   if (
     typeof row.row_hash !== 'string' ||
     typeof row.spec_hash !== 'string' ||
-    typeof row.seq !== 'number'
+    !Number.isSafeInteger(seq) ||
+    seq < 1
   ) {
     return null;
   }
-  return { seq: row.seq, row_hash: row.row_hash, spec_hash: row.spec_hash };
+  return { seq, row_hash: row.row_hash, spec_hash: row.spec_hash };
 }
 
 /**
@@ -1364,9 +1386,12 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
   // ── NIP-98 Authentication (MUST be called before any business logic — S10) ──
   const authHeader = event.headers?.authorization || event.headers?.Authorization;
   const requestUrl = `https://${event.headers?.host || DEFAULT_ROOT_DOMAIN}/.netlify/functions/register-identity`;
-  const bodyBytes = event.body
-    ? new TextEncoder().encode(event.isBase64Encoded ? atob(event.body) : event.body)
-    : undefined;
+  const rawBody = event.body
+    ? event.isBase64Encoded
+      ? Buffer.from(event.body, 'base64').toString('utf8')
+      : event.body
+    : '';
+  const bodyBytes = rawBody ? new TextEncoder().encode(rawBody) : undefined;
 
   const authOutcome = verifyNip98(authHeader, requestUrl, 'POST', bodyBytes);
   if (!authOutcome.authenticated) {
@@ -1407,7 +1432,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
   //   rotate             — CR-H: move an owned record to a successor pubkey
   let body: { action?: string; username?: string; lud16?: string };
   try {
-    body = JSON.parse(event.body || '{}');
+    body = JSON.parse(rawBody || '{}');
   } catch {
     return errorResponse(400, 'Invalid JSON body', requestOrigin);
   }
@@ -1995,7 +2020,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
         if (!(proofError instanceof AuthorityWriteRefusal)) throw proofError;
         // Metadata only: the binding id and the seq name the state an operator
         // must act on. No hash, no row content and no key material is logged.
-        console.error('[register-identity] birth recorded but proof not exportable', {
+        console.error('[register-identity] birth recorded but birth-record export unavailable', {
           code: proofError.code,
           binding_id: bindingId,
           spawn_seq: birth.seq,
@@ -2782,15 +2807,23 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
       : `my.${DEFAULT_ROOT_DOMAIN}`)
   ).trim().toLowerCase();
 
+  const rootWhitelist = getRootWhitelist();
+  const humanBareRoots = getHumanBareRoots();
+
   const domainParts = rawDomain.split('.');
-  if (domainParts.length < 3) {
-    return errorResponse(400, `Invalid categorized domain: ${rawDomain} (expected subdomain.root, e.g. my.satnam.pub)`, requestOrigin);
+  if (domainParts.length < 2) {
+    return errorResponse(400, `Invalid categorized domain: ${rawDomain} (expected subdomain.root or a listed bare root)`, requestOrigin);
   }
   const root_domain = domainParts.slice(-2).join('.');
-  const subdomain_prefix = domainParts.slice(0, -2).join('.');
+  const subdomain_prefix: string | null =
+    domainParts.length === 2 ? null : domainParts.slice(0, -2).join('.');
   const requestedDomain = rawDomain; // for messages/back-compat
 
-  if (!SUBDOMAIN_ALLOW.has(subdomain_prefix) || !ROOT_WHITELIST.has(root_domain)) {
+  if (subdomain_prefix === null) {
+    if (!humanBareRoots.has(root_domain)) {
+      return errorResponse(403, `Domain not whitelisted: ${requestedDomain} (bare roots require listing in VITE_NIP05_HUMAN_BARE_ROOTS)`, requestOrigin);
+    }
+  } else if (!SUBDOMAIN_ALLOW.has(subdomain_prefix) || !rootWhitelist.has(root_domain)) {
     return errorResponse(403, `Domain not whitelisted: ${requestedDomain} (subdomain must be my/our/agent, root must be whitelisted)`, requestOrigin);
   }
 
@@ -2816,14 +2849,18 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
     const successor = (rotateBody.successor_pubkey || '').trim().toLowerCase();
     const rawRotateDomain = (rotateBody.domain || (rotateBody.subdomain_prefix && rotateBody.root_domain ? `${rotateBody.subdomain_prefix}.${rotateBody.root_domain}` : '') || `my.${DEFAULT_ROOT_DOMAIN}`).trim().toLowerCase();
     const rParts = rawRotateDomain.split('.');
-    if (rParts.length < 3) return errorResponse(400, `Invalid categorized domain: ${rawRotateDomain}`, requestOrigin);
+    if (rParts.length < 2) return errorResponse(400, `Invalid categorized domain: ${rawRotateDomain}`, requestOrigin);
     const r_root = rParts.slice(-2).join('.');
-    const r_sub = rParts.slice(0, -2).join('.');
+    const r_sub: string | null = rParts.length === 2 ? null : rParts.slice(0, -2).join('.');
 
     if (!username || !/^[0-9a-f]{64}$/.test(successor)) {
       return errorResponse(400, 'rotate requires username and 64-hex successor_pubkey', requestOrigin);
     }
-    if (!SUBDOMAIN_ALLOW.has(r_sub) || !ROOT_WHITELIST.has(r_root)) {
+    if (r_sub === null) {
+      if (!humanBareRoots.has(r_root)) {
+        return errorResponse(403, `Domain not whitelisted: ${rawRotateDomain}`, requestOrigin);
+      }
+    } else if (!SUBDOMAIN_ALLOW.has(r_sub) || !rootWhitelist.has(r_root)) {
       return errorResponse(403, `Domain not whitelisted: ${rawRotateDomain}`, requestOrigin);
     }
     // Self-rotation is a no-op and almost certainly a client bug.
@@ -2833,11 +2870,15 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
 
     // Only the CURRENT owner may rotate. The record's pubkey must equal the
     // NIP-98-authenticated (old) key.
-    const { data: owned, error: ownedErr } = await supabase
+    let ownedQuery = supabase
       .from('nip05_identifiers')
       .select('id, pubkey')
-      .eq('username', username)
-      .eq('subdomain_prefix', r_sub)
+      .eq('username', username);
+    ownedQuery =
+      r_sub === null
+        ? ownedQuery.is('subdomain_prefix', null)
+        : ownedQuery.eq('subdomain_prefix', r_sub);
+    const { data: owned, error: ownedErr } = await ownedQuery
       .eq('root_domain', r_root)
       .eq('pubkey', pubkey)
       .eq('is_active', true)
@@ -2853,10 +2894,14 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
     }
 
     // Successor pubkey must not already hold an active record on this categorized domain.
-    const { data: successorTaken, error: takenErr } = await supabase
+    let succQuery = supabase
       .from('nip05_identifiers')
-      .select('username')
-      .eq('subdomain_prefix', r_sub)
+      .select('username');
+    succQuery =
+      r_sub === null
+        ? succQuery.is('subdomain_prefix', null)
+        : succQuery.eq('subdomain_prefix', r_sub);
+    const { data: successorTaken, error: takenErr } = await succQuery
       .eq('root_domain', r_root)
       .eq('pubkey', successor)
       .eq('is_active', true)
@@ -2879,8 +2924,9 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
       return errorResponse(500, 'Internal server error', requestOrigin);
     }
 
+    const rotateDomain = r_sub ? `${r_sub}.${r_root}` : r_root;
     await recordRateLimitEvent(supabase, pubkey, clientIP);
-    console.log('[register-identity] rotated', { username, domain: `${r_sub}.${r_root}` });
+    console.log('[register-identity] rotated', { username, domain: rotateDomain });
     return {
       statusCode: 200,
       headers: {
@@ -2888,23 +2934,23 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
         'Content-Type': 'application/json',
         'Cache-Control': 'no-store',
       },
-      body: JSON.stringify({ success: true, nip05: `${username}@${r_sub}.${r_root}`, rotated_to: successor }),
+      body: JSON.stringify({ success: true, nip05: `${username}@${rotateDomain}`, rotated_to: successor }),
     };
   }
 
   // ── Action routing: update path (owner-only mutation, no new identity) ──
   if (action === 'update') {
     // M-2 / W2-3 fix (2026-08-25): scope the ownership check to the exact
-    // categorized domain (subdomain_prefix + root_domain). The unique index
-    // permits the same username across categorizers (my/our/agent × roots);
-    // the previous username+pubkey-only check could match a row on a DIFFERENT
-    // domain than requested — cross-domain mutation, or a maybeSingle()
-    // multiple-rows error when the pubkey owns the name on 2+ domains.
-    const { data: owned, error: ownedErr } = await supabase
+    // categorized domain (subdomain_prefix + root_domain).
+    let updateOwnedQuery = supabase
       .from('nip05_identifiers')
       .select('username')
-      .eq('username', username)
-      .eq('subdomain_prefix', subdomain_prefix)
+      .eq('username', username);
+    updateOwnedQuery =
+      subdomain_prefix === null
+        ? updateOwnedQuery.is('subdomain_prefix', null)
+        : updateOwnedQuery.eq('subdomain_prefix', subdomain_prefix);
+    const { data: owned, error: ownedErr } = await updateOwnedQuery
       .eq('root_domain', root_domain)
       .eq('pubkey', pubkey)
       .eq('is_active', true)
@@ -2918,6 +2964,8 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
       return errorResponse(403, 'Username is not registered to this pubkey on this domain', requestOrigin);
     }
 
+    const fullUpdateDomain = subdomain_prefix ? `${subdomain_prefix}.${root_domain}` : root_domain;
+
     if (lud16) {
       if (!LUD16_REGEX.test(lud16)) {
         return errorResponse(400, 'Invalid Lightning address format (expected user@domain.tld)', requestOrigin);
@@ -2925,8 +2973,8 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
       const lud16DomainRaw2 = (lud16.split('@')[1] ?? `my.${DEFAULT_ROOT_DOMAIN}`).toLowerCase();
       const ludParts2 = lud16DomainRaw2.split('.');
       const ludRoot2 = ludParts2.slice(-2).join('.');
-      const ludSub2 = ludParts2.slice(0, -2).join('.') || 'my';
-      const isImported2 = lud16DomainRaw2 !== `${subdomain_prefix}.${root_domain}` && lud16DomainRaw2 !== requestedDomain;
+      const ludSub2 = ludParts2.slice(0, -2).join('.') || null;
+      const isImported2 = lud16DomainRaw2 !== fullUpdateDomain && lud16DomainRaw2 !== requestedDomain;
       const { error: updErr } = await supabase
         .from('lightning_addresses')
         .upsert(
@@ -2949,10 +2997,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
     }
 
     await recordRateLimitEvent(supabase, pubkey, clientIP);
-    // For update path, return the existing NIP-05 (username's current categorized domain)
-    // If we have subdomain context from the request, use it; otherwise lookup would be needed.
-    // Pragmatic: use the requested domain for human updates (my.*) as that's the human directory.
-    const updateNip05 = `${username}@${subdomain_prefix}.${root_domain}`;
+    const updateNip05 = `${username}@${fullUpdateDomain}`;
     return {
       statusCode: 200,
       headers: {
@@ -2965,11 +3010,15 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
   }
 
   // ── Check username availability (active identifiers, whitelist-scoped, 004) ──
-  const { data: existingIdent, error: identCheckErr } = await supabase
+  let availQuery = supabase
     .from('nip05_identifiers')
     .select('username')
-    .eq('username', username)
-    .eq('subdomain_prefix', subdomain_prefix)
+    .eq('username', username);
+  availQuery =
+    subdomain_prefix === null
+      ? availQuery.is('subdomain_prefix', null)
+      : availQuery.eq('subdomain_prefix', subdomain_prefix);
+  const { data: existingIdent, error: identCheckErr } = await availQuery
     .eq('root_domain', root_domain)
     .eq('is_active', true)
     .maybeSingle();

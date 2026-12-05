@@ -35,8 +35,8 @@ const MAX_USERNAME_LENGTH = 64;
 /** Minimum username length. */
 const MIN_USERNAME_LENGTH = 3;
 
-/** Username regex: lowercase alphanumeric, hyphens, underscores. */
-const USERNAME_REGEX = /^[a-z0-9][a-z0-9_-]{1,62}[a-z0-9]$|^[a-z0-9]{1,64}$/;
+/** Username regex: lowercase alphanumeric and hyphens (aligned with 001_v2_schema.sql:43). */
+const USERNAME_REGEX = /^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$|^[a-z0-9]{1,64}$/;
 
 /** Rate limit window in milliseconds (1 minute). */
 const RATE_LIMIT_WINDOW_MS = 60_000;
@@ -91,6 +91,7 @@ function checkRateLimit(ip: string): boolean {
 
 function getClientIP(headers: Record<string, string | undefined>): string {
   return (
+    (headers['x-nf-client-connection-ip'] || '').trim() ||
     ((headers['x-forwarded-for'] || '').split(',')[0] ?? '').trim() ||
     (headers['x-real-ip'] ?? 'unknown')
   );

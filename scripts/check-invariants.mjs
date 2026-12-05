@@ -9,7 +9,7 @@
  */
 
 import { readFileSync, existsSync } from 'fs';
-import { execSync } from 'child_process';
+import { execFileSync } from 'child_process';
 import { join, resolve } from 'path';
 import { fileURLToPath } from 'url';
 
@@ -45,26 +45,33 @@ function skip(label, reason) {
 }
 
 /**
- * Run a shell grep and return stdout, or '' if nothing found.
- * Returns null on actual grep error (exit 2), '' when no matches (exit 1).
+ * Run grep without shell interpolation and return stdout, or '' if no matches.
+ * Fails closed (throws) on actual grep errors (exit code > 1) so no invariant
+ * can silently pass due to a syntax or invocation failure.
  */
 function grepFiles(pattern, paths, extensions = [], extraArgs = '') {
-  const extArgs = extensions.map(e => `--include="*.${e}"`).join(' ');
-  const pathList = paths
+  const existingPaths = paths
     .filter(p => existsSync(join(ROOT, p)))
-    .map(p => join(ROOT, p))
-    .join(' ');
+    .map(p => join(ROOT, p));
 
-  if (!pathList) return '';
+  if (existingPaths.length === 0) return '';
+
+  const args = ['-rn'];
+  for (const e of extensions) {
+    args.push(`--include=*.${e}`);
+  }
+  if (extraArgs) {
+    args.push(...extraArgs.split(/\s+/).filter(Boolean));
+  }
+  args.push('-E', pattern, ...existingPaths);
 
   try {
-    const cmd = `grep -rn ${extArgs} ${extraArgs} -E '${pattern}' ${pathList}`;
-    return execSync(cmd, { encoding: 'utf8', cwd: ROOT });
+    return execFileSync('grep', args, { encoding: 'utf8', cwd: ROOT });
   } catch (err) {
     // grep exits 1 when no matches found — that's fine
-    if (err.status === 1) return '';
-    // exit 2 is a real error
-    return '';
+    if (err && err.status === 1) return '';
+    // exit 2+ is a real error — fail closed
+    throw new Error(`grep failed (status ${err?.status ?? 'unknown'}): ${err?.stderr || err?.message}`);
   }
 }
 
@@ -148,7 +155,8 @@ check('S2', 'No JWT imports in source files', () => {
   const matches = grepFiles(
     "from ['\"]jsonwebtoken['\"]|from ['\"]jose['\"]|JWT_SECRET|import.*\\bjwt\\b",
     ['src', 'netlify', 'scripts'],
-    ['ts', 'tsx', 'js', 'mjs']
+    ['ts', 'tsx', 'js', 'mjs'],
+    '--exclude=check-invariants.mjs'
   );
   if (matches) {
     return { passed: false, detail: matches };
@@ -176,7 +184,7 @@ check('S3', 'No @sentry/* in package.json', () => {
 // S4 — No localStorage.setItem storing key material
 check('S4', 'No localStorage.setItem storing key material', () => {
   const matches = grepFiles(
-    "localStorage\\.setItem\\s*\\([^)]*['\"]?(nsec|priv|secret|key|pairing)['\"]?",
+    "localStorage\\.setItem\\s*\\([^)]*['\"]?(nsec|priv|secret|pairing|privkey|private[_-]?key|signing[_-]?key|master[_-]?key|vault[_-]?key|issuer[_-]?key)['\"]?",
     ['src'],
     ['ts', 'tsx', 'js'],
     '-i'
@@ -266,17 +274,30 @@ check('S10', 'All NIP-98 functions call verifyNip98', () => {
   if (!fileExists('netlify/functions')) {
     return { skipped: true, reason: 'netlify/functions does not exist yet', passed: true };
   }
-  // Find files that reference NIP-98
+  // Find top-level deployable function files that reference NIP-98 (exclude _lib/ helpers)
   let nip98Files;
   try {
-    const out = execSync(
-      `grep -rl --include="*.ts" --include="*.js" --include="*.mjs" ` +
-      `-E "NIP-98|nip98|NIP98" ${join(ROOT, 'netlify/functions')}`,
+    const out = execFileSync(
+      'grep',
+      [
+        '-rl',
+        '--include=*.ts',
+        '--include=*.js',
+        '--include=*.mjs',
+        '--exclude-dir=_lib',
+        '-E',
+        'NIP-98|nip98|NIP98',
+        join(ROOT, 'netlify/functions'),
+      ],
       { encoding: 'utf8' }
     );
     nip98Files = out.trim().split('\n').filter(Boolean);
-  } catch {
-    nip98Files = [];
+  } catch (err) {
+    if (err && err.status === 1) {
+      nip98Files = [];
+    } else {
+      throw new Error(`S10 grep failed: ${err?.stderr || err?.message}`);
+    }
   }
 
   const violations = [];

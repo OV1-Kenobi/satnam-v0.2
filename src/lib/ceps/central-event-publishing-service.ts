@@ -280,10 +280,7 @@ function parseRelaysCSV(csv?: string): string[] {
 }
 
 function defaultRelays(): string[] {
-  const envVite =
-    typeof import.meta !== "undefined"
-      ? (import.meta as any).env?.VITE_NOSTR_RELAYS
-      : undefined;
+  const envVite = import.meta.env?.VITE_NOSTR_RELAYS;
   const list = parseRelaysCSV(envVite).filter(isValidRelayUrl);
   if (list.length) return list;
   return ["wss://nos.lol", "wss://relay.damus.io", "wss://relay.nostr.band"];

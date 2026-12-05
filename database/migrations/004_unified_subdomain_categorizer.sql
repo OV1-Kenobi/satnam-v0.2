@@ -31,21 +31,26 @@ ALTER TABLE nip05_identifiers ADD COLUMN IF NOT EXISTS root_domain TEXT;
 UPDATE nip05_identifiers SET subdomain_prefix = 'my' WHERE subdomain_prefix IS NULL;
 UPDATE nip05_identifiers SET root_domain = COALESCE(domain, 'satnam.pub') WHERE root_domain IS NULL;
 
--- Now enforce NOT NULL and whitelist checks
-ALTER TABLE nip05_identifiers ALTER COLUMN subdomain_prefix SET NOT NULL;
+-- Enforce root_domain NOT NULL + domain-format check (config-not-code: the
+-- runtime whitelist VITE_NIP05_ROOT_DOMAINS / VITE_NIP05_HUMAN_BARE_ROOTS
+-- governs served roots). subdomain_prefix is nullable for bare-root human
+-- identities (e.g. ov1@dynastic.me, founder amendment 2026-12-02).
+ALTER TABLE nip05_identifiers ALTER COLUMN subdomain_prefix DROP NOT NULL;
 ALTER TABLE nip05_identifiers ALTER COLUMN root_domain SET NOT NULL;
 ALTER TABLE nip05_identifiers DROP CONSTRAINT IF EXISTS nip05_subdomain_check;
-ALTER TABLE nip05_identifiers ADD CONSTRAINT nip05_subdomain_check CHECK (subdomain_prefix IN ('my','our','agent'));
+ALTER TABLE nip05_identifiers ADD CONSTRAINT nip05_subdomain_check CHECK (subdomain_prefix IS NULL OR subdomain_prefix IN ('my','our','agent'));
 ALTER TABLE nip05_identifiers DROP CONSTRAINT IF EXISTS nip05_root_domain_whitelist;
-ALTER TABLE nip05_identifiers ADD CONSTRAINT nip05_root_domain_whitelist CHECK (root_domain IN ('satnam.pub','openagents.com','sovereignhybridcompute.com'));
+ALTER TABLE nip05_identifiers ADD CONSTRAINT nip05_root_domain_whitelist CHECK (root_domain ~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$');
 
 -- Drop the old single-column domain constraint and column (replaced by the split)
 ALTER TABLE nip05_identifiers DROP CONSTRAINT IF EXISTS nip05_domain_format;
 ALTER TABLE nip05_identifiers DROP COLUMN IF EXISTS domain;
 
--- Replace the old unique index with the categorizer-aware one
+-- Replace the old unique index with the categorizer-aware one (COALESCE ensures
+-- bare-root rows with subdomain_prefix IS NULL cannot duplicate username+root)
 DROP INDEX IF EXISTS idx_nip05_username_domain;
-CREATE UNIQUE INDEX IF NOT EXISTS idx_nip05_unique_per_categorizer ON nip05_identifiers(username, subdomain_prefix, root_domain) WHERE is_active = true;
+DROP INDEX IF EXISTS idx_nip05_unique_per_categorizer;
+CREATE UNIQUE INDEX IF NOT EXISTS idx_nip05_unique_per_categorizer ON nip05_identifiers(username, COALESCE(subdomain_prefix, ''), root_domain) WHERE is_active = true;
 CREATE INDEX IF NOT EXISTS idx_nip05_categorizer ON nip05_identifiers(subdomain_prefix, root_domain);
 CREATE INDEX IF NOT EXISTS idx_nip05_root ON nip05_identifiers(root_domain);
 
@@ -59,14 +64,13 @@ ALTER TABLE lightning_addresses ADD COLUMN IF NOT EXISTS is_imported BOOLEAN NOT
 UPDATE lightning_addresses SET subdomain_prefix = 'my' WHERE subdomain_prefix IS NULL;
 UPDATE lightning_addresses SET root_domain = COALESCE(domain, 'satnam.pub') WHERE root_domain IS NULL;
 
-ALTER TABLE lightning_addresses ALTER COLUMN subdomain_prefix SET NOT NULL;
+ALTER TABLE lightning_addresses ALTER COLUMN subdomain_prefix DROP NOT NULL;
 ALTER TABLE lightning_addresses ALTER COLUMN root_domain SET NOT NULL;
 ALTER TABLE lightning_addresses DROP CONSTRAINT IF EXISTS la_subdomain_check;
-ALTER TABLE lightning_addresses ADD CONSTRAINT la_subdomain_check CHECK (subdomain_prefix IN ('my','our','agent'));
+ALTER TABLE lightning_addresses ADD CONSTRAINT la_subdomain_check CHECK (subdomain_prefix IS NULL OR subdomain_prefix IN ('my','our','agent'));
 ALTER TABLE lightning_addresses DROP CONSTRAINT IF EXISTS la_root_whitelist;
--- When is_imported=false (auto-created), root must be whitelisted.
--- When is_imported=true (user pasted external LN like getalby.com), any root is allowed.
-ALTER TABLE lightning_addresses ADD CONSTRAINT la_root_whitelist CHECK (root_domain IN ('satnam.pub','openagents.com','sovereignhybridcompute.com') OR is_imported = true);
+-- Root domain format enforced in SQL; served-root whitelist is config-not-code.
+ALTER TABLE lightning_addresses ADD CONSTRAINT la_root_whitelist CHECK (root_domain ~ '^[a-z0-9]([a-z0-9-]*[a-z0-9])?(\.[a-z0-9]([a-z0-9-]*[a-z0-9])?)+$' OR is_imported = true);
 
 ALTER TABLE lightning_addresses DROP CONSTRAINT IF EXISTS la_domain_format;
 ALTER TABLE lightning_addresses DROP COLUMN IF EXISTS domain;

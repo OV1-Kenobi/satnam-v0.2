@@ -303,7 +303,10 @@ export class NeonQueryBuilder implements PromiseLike<DbResult> {
         (row) => `(${cols.map((c) => bind(row[c] ?? null)).join(', ')})`,
       );
       let sql = `INSERT INTO ${this.table} (${cols.join(', ')}) VALUES ${valueTuples.join(', ')}`;
-      if (this.mode === 'upsert' && this.onConflictCols && this.onConflictCols.length > 0) {
+      if (this.mode === 'upsert') {
+        if (!this.onConflictCols || this.onConflictCols.length === 0) {
+          throw new Error(`Cannot upsert into ${this.table} without onConflict columns`);
+        }
         const conflictSet = new Set(this.onConflictCols);
         const updateCols = cols.filter((c) => !conflictSet.has(c));
         if (updateCols.length > 0) {
@@ -379,19 +382,44 @@ export class NeonQueryBuilder implements PromiseLike<DbResult> {
 }
 
 /**
+ * Normalize live Postgres driver values so callers receive PostgREST-compatible
+ * JSON types: `@neondatabase/serverless` parses TIMESTAMPTZ/TIMESTAMP columns
+ * into JS `Date` instances, whereas callers expect ISO 8601 strings.
+ */
+function normalizeRowDates(row: Record<string, unknown>): Record<string, unknown> {
+  let changed = false;
+  for (const key of Object.keys(row)) {
+    if (row[key] instanceof Date) {
+      changed = true;
+      break;
+    }
+  }
+  if (!changed) return row;
+  const out: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(row)) {
+    out[key] = val instanceof Date ? val.toISOString() : val;
+  }
+  return out;
+}
+
+/**
  * Create a NeonClient backed by any raw SQL executor (production `neon()` or
  * a test spy).
  */
 export function createNeonClientFromExecutor(exec: RawQueryExecutor): NeonClient {
+  const normalizedExec: RawQueryExecutor = async (sql, params) => {
+    const rows = await exec(sql, params);
+    return rows.map(normalizeRowDates);
+  };
   return {
     async query<T extends Record<string, unknown> = Record<string, unknown>>(
       sql: string,
       params?: unknown[],
     ): Promise<T[]> {
-      return (await exec(sql, params)) as T[];
+      return (await normalizedExec(sql, params)) as T[];
     },
     from(table: string): NeonQueryBuilder {
-      return new NeonQueryBuilder(table, exec);
+      return new NeonQueryBuilder(table, normalizedExec);
     },
     async rpc(
       fn: string,
@@ -408,7 +436,7 @@ export function createNeonClientFromExecutor(exec: RawQueryExecutor): NeonClient
             return `${argIdent} => $${params.length}`;
           });
         const sql = `SELECT * FROM ${fnIdent}(${argParts.join(', ')})`;
-        const rows = await exec(sql, params);
+        const rows = await normalizedExec(sql, params);
         // Unwrap scalar-returning PostgreSQL functions (e.g. `RETURNS uuid`)
         // while keeping `RETURNS TABLE(...)` results as row arrays.
         const firstRow = rows[0];

@@ -21,10 +21,8 @@ export async function verifyGuardianAttestation(
   manifest: SkillManifest
 ): Promise<AttestationVerificationResult> {
   const guardianPubkeysEnv =
-    (typeof import.meta !== "undefined"
-      ? (import.meta as any).env?.VITE_GUARDIAN_PUBKEYS
-      : undefined) ||
-    process.env?.VITE_GUARDIAN_PUBKEYS ||
+    import.meta.env?.VITE_GUARDIAN_PUBKEYS ||
+    (typeof process !== "undefined" ? process.env?.VITE_GUARDIAN_PUBKEYS : undefined) ||
     "";
 
   if (!guardianPubkeysEnv) {

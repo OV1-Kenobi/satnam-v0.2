@@ -129,6 +129,34 @@ describe('_lib/neon-client — parameterized SQL builder & Neon adapter', () => 
     expect(() => client.from('users').eq('id OR 1=1', 'x')).toThrow(/Invalid SQL column/);
   });
 
+  it('normalizes Date instances returned by live Postgres drivers to ISO 8601 strings (NM-1)', async () => {
+    const expires = new Date('2026-12-31T23:59:59.000Z');
+    const client = createNeonClientFromExecutor(async () => [
+      { id: 'b-1', expires_at: expires, status: 'active' },
+    ]);
+
+    const { data, error } = await client
+      .from('nostr_identity_bindings')
+      .select('id, expires_at, status')
+      .eq('id', 'b-1')
+      .single();
+
+    expect(error).toBeNull();
+    expect(data).toEqual({
+      id: 'b-1',
+      expires_at: '2026-12-31T23:59:59.000Z',
+      status: 'active',
+    });
+    expect(typeof (data as { expires_at: unknown }).expires_at).toBe('string');
+  });
+
+  it('fails closed when upsert() is called without onConflict columns (NM-3)', async () => {
+    const client = createNeonClientFromExecutor(async () => []);
+    const res = await client.from('issuer_registry').upsert({ pubkey: 'a'.repeat(64) });
+    expect(res.data).toBeNull();
+    expect(res.error?.message).toMatch(/without onConflict columns/);
+  });
+
   it('fails closed in getNeonClient() and returns null in getSharedNeonClient() when env is unset', () => {
     const saved = {
       DATABASE_URL: process.env.DATABASE_URL,

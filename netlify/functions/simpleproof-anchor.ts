@@ -61,16 +61,43 @@ const EVENT_ID_REGEX = /^[0-9a-f]{64}$/i;
 // Layer 2 fix (2026-08-25): EXACT origin matching — startsWith() prefix
 // matching admitted lookalike origins such as https://satnam.pub.evil.com
 const DEFAULT_ORIGIN = `https://${NIP05_DOMAIN}`;
-const ALLOWED_ORIGINS = new Set([
-  `https://${NIP05_DOMAIN}`,
-  'https://satnam.pub',
-  'http://localhost:5173',
-  'http://localhost:8888',
-]);
+
+function getAllowedOrigins(): Set<string> {
+  const origins = new Set<string>([
+    `https://${NIP05_DOMAIN}`,
+    'https://satnam.pub',
+    'http://localhost:5173',
+    'http://localhost:8888',
+  ]);
+  const roots = [
+    ...(
+      process.env.NIP05_ROOT_DOMAINS ||
+      process.env.NIP05_DOMAINS ||
+      process.env.VITE_NIP05_ROOT_DOMAINS ||
+      process.env.VITE_NIP05_DOMAINS ||
+      'satnam.pub,openagents.com,sovereignhybridcompute.com'
+    ).split(','),
+    ...(
+      process.env.NIP05_HUMAN_BARE_ROOTS ||
+      process.env.VITE_NIP05_HUMAN_BARE_ROOTS ||
+      ''
+    ).split(','),
+  ]
+    .map((d) => d.trim().toLowerCase())
+    .filter(Boolean);
+  for (const root of roots) {
+    origins.add(`https://${root}`);
+    origins.add(`https://my.${root}`);
+    origins.add(`https://our.${root}`);
+    origins.add(`https://agent.${root}`);
+  }
+  return origins;
+}
 
 function corsHeaders(origin?: string): Record<string, string> {
+  const allowedOrigins = getAllowedOrigins();
   const resolvedOrigin: string =
-    origin && ALLOWED_ORIGINS.has(origin) ? origin : DEFAULT_ORIGIN;
+    origin && allowedOrigins.has(origin) ? origin : DEFAULT_ORIGIN;
   return {
     'Access-Control-Allow-Origin': resolvedOrigin,
     'Access-Control-Allow-Methods': 'POST, OPTIONS',
@@ -113,6 +140,7 @@ function checkRateLimit(ip: string): boolean {
 
 function getClientIP(headers: Record<string, string | undefined>): string {
   return (
+    (headers['x-nf-client-connection-ip'] || '').trim() ||
     ((headers['x-forwarded-for'] || '').split(',')[0] ?? '').trim() ||
     (headers['x-real-ip'] ?? 'unknown')
   );
@@ -225,9 +253,12 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
   // ── NIP-98 Authentication (MUST be called before any business logic — S10) ──
   const authHeader = event.headers?.authorization || event.headers?.Authorization;
   const requestUrl = `https://${event.headers?.host || NIP05_DOMAIN}/.netlify/functions/simpleproof-anchor`;
-  const bodyBytes = event.body
-    ? new TextEncoder().encode(event.isBase64Encoded ? atob(event.body) : event.body)
-    : undefined;
+  const rawBody = event.body
+    ? event.isBase64Encoded
+      ? Buffer.from(event.body, 'base64').toString('utf8')
+      : event.body
+    : '';
+  const bodyBytes = rawBody ? new TextEncoder().encode(rawBody) : undefined;
 
   const authOutcome = verifyNip98(authHeader, requestUrl, 'POST', bodyBytes);
   if (!authOutcome.authenticated) {
@@ -259,7 +290,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
   // ── Parse + validate request body ──
   let body: { event_ids?: unknown };
   try {
-    body = JSON.parse(event.body || '{}');
+    body = JSON.parse(rawBody || '{}');
   } catch {
     return errorResponse(400, 'Invalid JSON body', requestOrigin);
   }

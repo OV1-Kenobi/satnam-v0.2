@@ -76,6 +76,7 @@ function checkRateLimit(ip: string): boolean {
 
 function getClientIP(headers: Record<string, string | undefined>): string {
   return (
+    (headers["x-nf-client-connection-ip"] || "").trim() ||
     ((headers["x-forwarded-for"] || "").split(",")[0] ?? "").trim() ||
     (headers["x-real-ip"] ?? "unknown")
   );
@@ -86,7 +87,7 @@ function getClientIP(headers: Record<string, string | undefined>): string {
 // e.g. alice@my.satnam.pub, myfamily@our.satnam.pub, bot@agent.satnam.pub
 // ============================================================================
 
-function parseNip05(nip05: string): { username: string; subdomain_prefix: string | null; root_domain: string } {
+export function parseNip05(nip05: string): { username: string; subdomain_prefix: string | null; root_domain: string } {
   const parts = nip05.split("@");
   if (parts.length !== 2 || !parts[0] || !parts[1]) {
     throw new Error("Invalid NIP-05 format; expected username@subdomain.root");
@@ -155,9 +156,19 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
     return errorResponse(429, "Rate limit exceeded. Try again in a minute.", requestOrigin);
   }
 
-  const nip05 = (event.queryStringParameters?.nip05 || "").trim();
+  const nip05Param = (event.queryStringParameters?.nip05 || "").trim();
+  const nameParam = (event.queryStringParameters?.name || "").trim();
+  let nip05 = nip05Param;
+  if (!nip05 && nameParam) {
+    const rawHost = (event.headers?.host || event.headers?.Host || "").trim().toLowerCase();
+    const hostWithoutPort = rawHost.split(":")[0] ?? "";
+    if (!hostWithoutPort) {
+      return errorResponse(400, "Missing Host header for ?name= lookup", requestOrigin);
+    }
+    nip05 = `${nameParam}@${hostWithoutPort}`;
+  }
   if (!nip05) {
-    return errorResponse(400, "Missing nip05 query parameter", requestOrigin);
+    return errorResponse(400, "Missing nip05 or name query parameter", requestOrigin);
   }
 
   let username: string;

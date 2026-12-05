@@ -35,10 +35,7 @@ let _cachedDefaultRelays: string[] | null = null;
 
 export function getDefaultRelays(): string[] {
   if (_cachedDefaultRelays === null) {
-    const raw =
-      (typeof import.meta !== "undefined"
-        ? (import.meta as any).env?.VITE_NOSTR_RELAYS
-        : undefined) ?? "";
+    const raw = import.meta.env?.VITE_NOSTR_RELAYS ?? "";
     _cachedDefaultRelays = raw
       ? raw
           .split(",")

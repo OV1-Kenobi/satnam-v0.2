@@ -340,7 +340,15 @@ export function verifyNip98(
   let event: NostrEvent;
   try {
     const eventJson = new TextDecoder().decode(eventBytes);
-    event = JSON.parse(eventJson) as NostrEvent;
+    const parsed: unknown = JSON.parse(eventJson);
+    if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+      return { authenticated: false, reason: 'decode_failed' };
+    }
+    const candidate = parsed as Partial<NostrEvent>;
+    if (!Array.isArray(candidate.tags)) {
+      return { authenticated: false, reason: 'decode_failed' };
+    }
+    event = candidate as NostrEvent;
   } catch {
     return { authenticated: false, reason: 'decode_failed' };
   }
