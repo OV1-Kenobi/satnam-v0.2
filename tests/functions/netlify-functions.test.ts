@@ -21,9 +21,9 @@ import type { HandlerEvent } from '@netlify/functions';
 // Mocks
 // ============================================================================
 
-// Mock @supabase/supabase-js
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(() => ({
+// Mock Neon PostgreSQL client
+vi.mock('../../netlify/functions/_lib/neon-client', () => {
+  const getNeonClient = vi.fn(() => ({
     from: vi.fn(() => ({
       select: vi.fn(() => ({
         eq: vi.fn().mockReturnThis(),
@@ -51,8 +51,12 @@ vi.mock('@supabase/supabase-js', () => ({
     rpc: vi.fn(() => ({
       single: vi.fn().mockResolvedValue({ data: null, error: null }),
     })),
-  })),
-}));
+  }));
+  return {
+    getNeonClient,
+    getSharedNeonClient: () => getNeonClient(),
+  };
+});
 
 // Mock NIP-98 verification
 vi.mock('../../src/lib/nip98/verify', () => ({
@@ -65,9 +69,7 @@ import { verifyNip98 } from '../../src/lib/nip98/verify';
 // Environment variables required by Netlify functions
 // ============================================================================
 
-process.env.SUPABASE_URL = 'https://test.supabase.co';
-process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
-process.env.SUPABASE_ANON_KEY = 'test-anon-key';
+process.env.DATABASE_URL = 'postgresql://test:test@ep-test-pooler.us-east-1.aws.neon.tech/neondb?sslmode=require';
 
 // ============================================================================
 // Global cleanup — prevent mock call counts from leaking between describes
@@ -120,7 +122,7 @@ function mockAuthSuccess(
  * Used to restore a sane implementation after replay-specific overrides.
  */
 async function installDefaultSupabaseMock(): Promise<void> {
-  const { createClient } = await import('@supabase/supabase-js');
+  const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
   vi.mocked(createClient).mockReturnValue(({
     from: () => ({
       select: () => ({
@@ -151,7 +153,7 @@ async function installDefaultSupabaseMock(): Promise<void> {
 
 /** Replay-aware Supabase mock: insert succeeds `okCount` times, then unique-violation. */
 async function installReplaySupabaseMock(okCount = 1): Promise<void> {
-  const { createClient } = await import('@supabase/supabase-js');
+  const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
   let inserts = 0;
   vi.mocked(createClient).mockReturnValue(({
     from: () => ({
@@ -175,7 +177,7 @@ async function installReplaySupabaseMock(okCount = 1): Promise<void> {
 
 /** Outage mock: seen-events insert always fails with a NON-unique DB error. */
 async function installOutageSupabaseMock(): Promise<void> {
-  const { createClient } = await import('@supabase/supabase-js');
+  const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
   vi.mocked(createClient).mockReturnValue(({
     from: () => ({
       select: () => ({
@@ -251,7 +253,7 @@ describe('check-username', () => {
 
   it('normalizes username to lowercase before validation', async () => {
     // Source lowercases input before validation — 'UPPERCASE' becomes 'uppercase' which is valid
-    const { createClient } = await import('@supabase/supabase-js');
+    const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
     vi.mocked(createClient).mockReturnValue({
       from: vi.fn(() => ({
         select: vi.fn(() => ({
@@ -290,7 +292,7 @@ describe('check-username', () => {
   });
 
   it('returns available: true when username is free (mocked DB)', async () => {
-    const { createClient } = await import('@supabase/supabase-js');
+    const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
     vi.mocked(createClient).mockReturnValue({
       from: vi.fn(() => ({
         select: vi.fn(() => ({
@@ -405,7 +407,7 @@ describe('register-identity', () => {
 
   it('calls verifyNip98 before any database logic (S10 invariant)', async () => {
     mockAuthFailure('expired');
-    const { createClient } = await import('@supabase/supabase-js');
+    const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
     // Full-chain spy: this implementation PERSISTS across later describes
     // (vi.mock factories survive resetModules), so it must stay complete.
     const mockFrom = vi.fn(() => ({
@@ -644,7 +646,7 @@ describe('issuer-registry', () => {
     });
 
     it('returns 404 for unknown pubkey', async () => {
-      const { createClient } = await import('@supabase/supabase-js');
+      const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
       vi.mocked(createClient).mockReturnValue({
         from: vi.fn(() => ({
           select: vi.fn(() => ({
@@ -731,7 +733,7 @@ describe('issuer-registry', () => {
 
     it('calls verifyNip98 before DB write (S10 invariant)', async () => {
       mockAuthFailure('expired');
-      const { createClient } = await import('@supabase/supabase-js');
+      const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
       // Full-chain spy (persists across later describes — see register-identity note)
       const mockFrom = vi.fn(() => ({
         select: vi.fn(() => ({
@@ -1320,8 +1322,8 @@ describe('WP3/H-4 — CSP connect-src allowlist', () => {
       expect(cspLine).toContain(host);
     }
 
-    // Supabase wildcard retained — genuinely justified (project-ref subdomains)
-    expect(cspLine).toContain('https://*.supabase.co');
+    // Database access is server-side only (Neon via Netlify Functions) — no Supabase CSP entry
+    expect(cspLine).not.toContain('supabase.co');
   });
 
   it('netlify.toml no longer contains unmatchable relay wildcards', async () => {
@@ -1421,7 +1423,7 @@ describe('Wave 2 — M-1/W2-2: group member consent states', () => {
 
   /** Supabase mock that captures group_members inserts and serves consent lookups. */
   async function installGroupConsentMock(existingMembership: { status: string } | null) {
-    const { createClient } = await import('@supabase/supabase-js');
+    const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
     const memberRows: Array<Record<string, unknown>> = [];
     vi.mocked(createClient).mockReturnValue(({
       from: (table: string) => ({
@@ -1529,7 +1531,7 @@ describe('Wave 2 — M-2/W2-3: update path domain scoping', () => {
 
   it('ownership check is scoped to subdomain_prefix + root_domain from the request', async () => {
     vi.resetModules();
-    const { createClient } = await import('@supabase/supabase-js');
+    const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
     const eqCalls: Array<[string, unknown]> = [];
     vi.mocked(createClient).mockReturnValue(({
       from: (table: string) => ({
@@ -1657,7 +1659,7 @@ describe('Wave 2.1 — P1: consent-status enforcement', () => {
     membership: { role: string; status: string } | null,
     opts?: { expectedGroupId?: string },
   ) {
-    const { createClient } = await import('@supabase/supabase-js');
+    const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
     const eqCalls: Array<[string, unknown]> = [];
     const memberInserts: Array<Record<string, unknown>> = [];
     vi.mocked(createClient).mockReturnValue(({
@@ -1845,7 +1847,7 @@ describe('Wave 2.1 — P2: shared rate-limit wiring', () => {
 
   it('simpleproof-anchor returns 429 + Retry-After when the shared counter blocks', async () => {
     vi.resetModules();
-    const { createClient } = await import('@supabase/supabase-js');
+    const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
     vi.mocked(createClient).mockReturnValue(({
       rpc: async () => ({ data: 999, error: null }),
       from: () => ({

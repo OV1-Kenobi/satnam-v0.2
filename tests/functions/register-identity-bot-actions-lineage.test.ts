@@ -29,9 +29,13 @@ import { AUTHORITY_COMMITMENT_KEYS } from '../../src/lib/canonical/json';
 import { GENESIS_PREV_HASH, computeRowHash, computeSpecHash } from '../../src/lib/bots/spawn-log';
 import type { SpawnEventRow, SpawnSpecPayload } from '../../src/lib/bots/spawn-log';
 
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(),
-}));
+vi.mock('../../netlify/functions/_lib/neon-client', () => {
+  const getNeonClient = vi.fn();
+  return {
+    getNeonClient,
+    getSharedNeonClient: () => getNeonClient(),
+  };
+});
 
 vi.mock('../../src/lib/nip98/verify', () => ({
   verifyNip98: vi.fn(),
@@ -39,9 +43,7 @@ vi.mock('../../src/lib/nip98/verify', () => ({
 
 import { verifyNip98 } from '../../src/lib/nip98/verify';
 
-process.env.SUPABASE_URL = 'https://test.supabase.co';
-process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
-process.env.SUPABASE_ANON_KEY = 'test-anon-key';
+process.env.DATABASE_URL = 'postgresql://test:test@ep-test-pooler.us-east-1.aws.neon.tech/neondb?sslmode=require';
 
 const GROUP = '11111111-2222-3333-4444-555555555555';
 const OTHER_GROUP = '99999999-8888-7777-6666-555555555555';
@@ -196,7 +198,7 @@ function delegationRow(over: Record<string, unknown> = {}): Record<string, unkno
 }
 
 async function installMock(opts: MockOptions = {}): Promise<MockState> {
-  const { createClient } = await import('@supabase/supabase-js');
+  const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
   const state: MockState = { inserts: {}, updates: [], rows: {}, rpcCalls: [] };
   for (const [table, rows] of Object.entries(opts.rows ?? {})) {
     state.rows[table] = rows.map((row) => ({ ...row }));

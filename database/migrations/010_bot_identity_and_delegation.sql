@@ -392,48 +392,13 @@ CREATE TRIGGER apol_updated_at
 -- decision and is NOT opened by this migration.
 -- =============================================================================
 
-ALTER TABLE nostr_identity_bindings ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY nib_service_only
-  ON nostr_identity_bindings
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
-
-ALTER TABLE delegated_authority ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY da_service_only
-  ON delegated_authority
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
-
-ALTER TABLE role_grants ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY rg_service_only
-  ON role_grants
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
-
-ALTER TABLE approval_policies ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY apol_service_only
-  ON approval_policies
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
-
--- Belt-and-braces on top of RLS, following the REVOKE precedent in 007
--- (rate_limit_counters). service_role is intentionally NOT in this list.
-REVOKE ALL ON TABLE nostr_identity_bindings FROM anon, authenticated;
-REVOKE ALL ON TABLE delegated_authority FROM anon, authenticated;
-REVOKE ALL ON TABLE role_grants FROM anon, authenticated;
-REVOKE ALL ON TABLE approval_policies FROM anon, authenticated;
+-- =============================================================================
+-- Privilege hardening (Neon PostgreSQL — server role only, no PUBLIC access)
+-- =============================================================================
+REVOKE ALL ON TABLE nostr_identity_bindings FROM PUBLIC;
+REVOKE ALL ON TABLE delegated_authority     FROM PUBLIC;
+REVOKE ALL ON TABLE role_grants             FROM PUBLIC;
+REVOKE ALL ON TABLE approval_policies       FROM PUBLIC;
 
 -- =============================================================================
 -- Comments for documentation

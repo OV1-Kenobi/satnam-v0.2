@@ -45,15 +45,16 @@ DROP POLICY IF EXISTS ir_public_read     ON issuer_registry;
 DROP POLICY IF EXISTS nfc_issuer_public_read ON nfc_issuer;
 DROP POLICY IF EXISTS nfc_cards_public_read  ON nfc_cards;
 
--- Belt-and-braces on top of RLS, following the REVOKE precedent in 007/010/011
--- (Security condition C-RP-5). service_role is intentionally NOT in this list.
-REVOKE ALL ON TABLE nip05_identifiers  FROM anon, authenticated;
-REVOKE ALL ON TABLE lightning_addresses FROM anon, authenticated;
-REVOKE ALL ON TABLE groups             FROM anon, authenticated;
-REVOKE ALL ON TABLE group_members      FROM anon, authenticated;
-REVOKE ALL ON TABLE agent_profiles     FROM anon, authenticated;
-REVOKE ALL ON TABLE issuer_registry    FROM anon, authenticated;
-REVOKE ALL ON TABLE nfc_issuer         FROM anon, authenticated;
-REVOKE ALL ON TABLE nfc_cards          FROM anon, authenticated;
+-- Standard PostgreSQL privilege hardening (Neon — no Supabase anon/authenticated roles).
+-- Ensures none of the eight tables grant privileges to PUBLIC; only the database
+-- owner or an explicitly granted server role may read or write them.
+REVOKE ALL ON TABLE nip05_identifiers   FROM PUBLIC;
+REVOKE ALL ON TABLE lightning_addresses FROM PUBLIC;
+REVOKE ALL ON TABLE groups              FROM PUBLIC;
+REVOKE ALL ON TABLE group_members       FROM PUBLIC;
+REVOKE ALL ON TABLE agent_profiles      FROM PUBLIC;
+REVOKE ALL ON TABLE issuer_registry     FROM PUBLIC;
+REVOKE ALL ON TABLE nfc_issuer          FROM PUBLIC;
+REVOKE ALL ON TABLE nfc_cards           FROM PUBLIC;
 
 COMMIT;

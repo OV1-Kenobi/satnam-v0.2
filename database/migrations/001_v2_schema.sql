@@ -168,68 +168,17 @@ CREATE INDEX IF NOT EXISTS idx_ur_expires
 -- =============================================================================
 -- Row Level Security
 --
--- All tables use RLS. The Netlify serverless functions authenticate via the
--- Supabase service_role key (stored as a Netlify env var). NIP-98 verification
--- happens inside the function BEFORE any Supabase query. There is no user-facing
--- JWT; the service_role claim is the trust boundary between Netlify and Supabase.
---
--- Public tables (nip05_identifiers, lightning_addresses):
---   - SELECT: allowed for all (anon key)
---   - INSERT/UPDATE/DELETE: service_role only
---
--- Operational tables (rate_limits, username_reservations):
---   - All operations: service_role only
+-- All database access is server-side from Netlify serverless functions over
+-- Neon PostgreSQL (`DATABASE_URL`). NIP-98 verification happens inside the
+-- function BEFORE any query. There is no browser-facing PostgREST / anon key
+-- layer. Standard PostgreSQL privilege hardening revokes PUBLIC access so only
+-- the database owner / dedicated server role may query or mutate tables.
 -- =============================================================================
 
--- ── nip05_identifiers ────────────────────────────────────────────────────────
-ALTER TABLE nip05_identifiers ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY nip05_public_read
-  ON nip05_identifiers
-  FOR SELECT
-  USING (true);
-
-CREATE POLICY nip05_service_write
-  ON nip05_identifiers
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
-
--- ── lightning_addresses ───────────────────────────────────────────────────────
-ALTER TABLE lightning_addresses ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY la_public_read
-  ON lightning_addresses
-  FOR SELECT
-  USING (true);
-
-CREATE POLICY la_service_write
-  ON lightning_addresses
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
-
--- ── rate_limits ───────────────────────────────────────────────────────────────
-ALTER TABLE rate_limits ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY rl_service_only
-  ON rate_limits
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
-
--- ── username_reservations ─────────────────────────────────────────────────────
-ALTER TABLE username_reservations ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY ur_service_only
-  ON username_reservations
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
+REVOKE ALL ON TABLE nip05_identifiers     FROM PUBLIC;
+REVOKE ALL ON TABLE lightning_addresses   FROM PUBLIC;
+REVOKE ALL ON TABLE rate_limits           FROM PUBLIC;
+REVOKE ALL ON TABLE username_reservations FROM PUBLIC;
 
 -- =============================================================================
 -- Utility: Cleanup function for expired username reservations

@@ -4,7 +4,7 @@
 
 Satnam v2 is a Nostr-native PWA deployed on Netlify. It uses:
 - **Netlify** — static hosting, serverless functions (≤8), CSP headers
-- **Supabase** — the v0.2 schema set applied from `database/migrations/` (`001`–`015`; 23 tables): the NIP-05/Lightning directories, groups and agents, bot identity/delegation/approval, NFC and FROST mirrors, rate limiting, the append-only `sign_event_audit`, and the Bot-Mother lineage/expiry chain (`spawn_events`)
+- **Neon PostgreSQL** — the v0.2 schema set applied from `database/migrations/` (`001`–`015`; 23 tables): the NIP-05/Lightning directories, groups and agents, bot identity/delegation/approval, NFC and FROST mirrors, rate limiting, the append-only `sign_event_audit`, and the Bot-Mother lineage/expiry chain (`spawn_events`). Accessed exclusively server-side from Netlify Functions via `@neondatabase/serverless` (`DATABASE_URL`).
 - **Pylon** — OpenAgents authenticated Nostr relay (`wss://pylon.openagents.com`)
 - **OPFS Vault** — client-side encrypted private key storage (no server-side key material)
 
@@ -14,7 +14,7 @@ Satnam v2 is a Nostr-native PWA deployed on Netlify. It uses:
 
 - Node.js 20+
 - A Netlify account
-- A Supabase project (free tier sufficient for initial deployment)
+- A Neon PostgreSQL project (free tier sufficient for initial deployment)
 - Access to `wss://pylon.openagents.com` (OpenAgents relay)
 
 ---
@@ -44,18 +44,15 @@ npx netlify dev
 
 | Variable | Description | Example |
 |---|---|---|
-| `SUPABASE_URL` | Supabase project URL | `https://abcdef.supabase.co` |
-| `SUPABASE_SERVICE_ROLE_KEY` | Service role key (server-only, never expose) | `eyJ...` |
+| `DATABASE_URL` | Neon PostgreSQL pooled connection string (server-only, never expose; `NETLIFY_DATABASE_URL` / `NEON_DATABASE_URL` also accepted as fallbacks) | `postgresql://<user>:<pass>@<endpoint>-pooler.<region>.aws.neon.tech/neondb?sslmode=require` |
 | `NIP05_DOMAIN` | Domain for NIP-05 identifiers | `satnam.pub` |
 
 ### Optional / Feature Flags
 
 | Variable | Description | Default |
 |---|---|---|
-| `SUPABASE_ANON_KEY` | Server-side anon-key fallback in Netlify functions (client-side uses `VITE_SUPABASE_ANON_KEY`); not sufficient to read the service-only tables after migration `013` | — |
 | `COORDINATION_RELAY_URL` | Primary relay for agent discovery | `wss://pylon.openagents.com` |
 | `VITE_PYLON_RELAY` | Pylon relay URL (client-side) | `wss://pylon.openagents.com` |
-| `VITE_SUPABASE_URL` | Supabase URL for client-side reads | Same as `SUPABASE_URL` |
 | `VITE_NIP05_DOMAIN` | NIP-05 domain (client-side) | `satnam.pub` |
 | `VITE_ENABLE_NFC` | Enable NFC NTAG424 client-side verification | `false` |
 | `VITE_ENABLE_CASHU` | Enable Cashu eCash features | `false` |
@@ -65,20 +62,21 @@ npx netlify dev
 | `VITE_NIP05_HUMAN_BARE_ROOTS` | Comma-separated roots where the **bare form** `username@root.tld` is accepted as the explicit human classification (`subdomain_prefix: null`, distinct from `my.`/`our.`/`agent.`). Unset or empty = no bare acceptance anywhere — the listing controls it. Netlify functions read the same variable server-side (`NIP05_HUMAN_BARE_ROOTS` server alias also honored). | — (no bare acceptance) |
 ### Security Note
 
-`SUPABASE_SERVICE_ROLE_KEY` bypasses Supabase RLS. It is only used in Netlify functions (server-side). Never set it in `VITE_*` variables or expose it to the client bundle.
+`DATABASE_URL` grants direct PostgreSQL access to your Neon database. It is only used in Netlify Functions (server-side) via `@neondatabase/serverless`. Never set it in `VITE_*` variables or expose any database credentials to the client bundle.
 
 ---
 
-## 3. Supabase Setup
+## 3. Neon PostgreSQL Setup
 
 ### 3.1 Create the Project
 
-1. Go to [app.supabase.com](https://app.supabase.com) → New Project
-2. Note the project URL and service role key
+1. Go to [console.neon.tech](https://console.neon.tech) → New Project
+2. Copy the **pooled** connection string (`-pooler` hostname, `sslmode=require`) for `DATABASE_URL` in Netlify
+3. Keep the **direct** (unpooled) connection string handy for running `psql` migrations
 
 ### 3.2 Apply the Schema Migrations
 
-The v0.2 schema is the committed migration set in `database/migrations/` — files `001_v2_schema.sql` through `015_bot_lineage_and_expiry.sql`. There is **no automatic migration application**: the only CI workflow (`.github/workflows/ci.yml`) runs the security invariants, the TypeScript typecheck, the Vitest tests, and the production build; it applies no SQL. `package.json` carries no migration or database script, and there is no `supabase/` migrations directory. The migrations are applied **manually by the project owner (founder-only)**, in the Supabase SQL editor or a linked `psql` session, **one file at a time in numeric order**:
+The v0.2 schema is the committed migration set in `database/migrations/` — files `001_v2_schema.sql` through `015_bot_lineage_and_expiry.sql`. There is **no automatic migration application**: the only CI workflow (`.github/workflows/ci.yml`) runs the security invariants, the TypeScript typecheck, the Vitest tests, and the production build; it applies no SQL. `package.json` carries no migration or database script. The migrations are applied **manually by the project owner (founder-only)**, in the Neon SQL Editor or a `psql "$DIRECT_DATABASE_URL"` session, **one file at a time in numeric order**:
 
 ```text
 001 -> 002 -> 003 -> 004 -> 005 -> 006 -> 007 -> 008 -> 009 -> 010 -> 011 -> 012 -> 013 -> 014 -> 015
@@ -108,7 +106,7 @@ The migrations create **23 tables** in the `public` schema:
 
 Helper functions defined by the migrations: `update_updated_at_column()` and `cleanup_expired_reservations()` (`001`), `increment_rate_limit(...)` (`007`), `text_array_all_match(...)` (`010`), `sign_event_audit_append_only()` (`014`), `spawn_events_append_only()` and `da_supersede_and_insert(...)` (`015`).
 
-**Read posture (migration `013`).** `013_read_posture_service_only.sql` makes the formerly public-read tables **service-only**: it drops the eight surviving `FOR SELECT USING (true)` RLS policies and revokes table privileges from `anon` and `authenticated` on `nip05_identifiers`, `lightning_addresses`, `groups`, `group_members`, `agent_profiles`, `issuer_registry`, `nfc_issuer`, and `nfc_cards`. Every shipped Netlify function read uses the **service-role key**, so no shipped path needs a public read. Consequence to know: a non-production setup that supplies only the anon key would read zero rows from those tables.
+**Read posture & privilege hardening (Neon PostgreSQL + migration `013`).** Unlike Supabase, Neon has no browser-facing PostgREST / `anon` / `authenticated` HTTP layer. All 15 migrations use standard PostgreSQL privilege hardening (`REVOKE ALL ON TABLE ... FROM PUBLIC;`), and `013_read_posture_service_only.sql` reinforces `REVOKE ALL ... FROM PUBLIC` across `nip05_identifiers`, `lightning_addresses`, `groups`, `group_members`, `agent_profiles`, `issuer_registry`, `nfc_issuer`, and `nfc_cards`. Every database read and write happens server-side from Netlify Functions via `DATABASE_URL`.
 
 **Append-only audit (migration `014`).** `014_sign_event_audit_append_only.sql` installs a `BEFORE UPDATE OR DELETE` (row) trigger and a `BEFORE TRUNCATE` (statement) trigger on `sign_event_audit`; both raise `restrict_violation`. The audit trail is therefore append-only at the database level, including for the service role.
 
@@ -276,9 +274,9 @@ netlify functions:log --name register-identity --tail
 netlify functions:log --name nip05-resolver --tail
 ```
 
-### Supabase Dashboard
+### Neon Console
 
-Monitor table sizes and query performance in the Supabase dashboard.
+Monitor table sizes, branching, compute autoscaling, and query performance in the Neon Console.
 
 ---
 
@@ -294,9 +292,9 @@ Netlify functions have a 10-second default timeout. The `simpleproof-anchor` and
 1. Upgrade to Netlify Pro (60s timeout)
 2. Or reduce `WS_TIMEOUT_MS` in the affected functions
 
-### Supabase Rate Limits
+### Neon Storage & Table Cleanup
 
-The free tier has row-level limits. The shared rate-limiter (`rate_limit_counters`, migration `007`) and the NIP-98 replay store (`nip98_seen_events`, migration `005`) are TTL-cleaned by the application helpers in `netlify/functions/_lib/`, and `username_reservations` (`001`) has the `cleanup_expired_reservations()` function. The `rate_limits` table (`001`) has no scheduled cleanup in the migration set, so monitor table sizes in the Supabase dashboard.
+The free tier has storage/compute limits. The shared rate-limiter (`rate_limit_counters`, migration `007`) and the NIP-98 replay store (`nip98_seen_events`, migration `005`) are TTL-cleaned by the application helpers in `netlify/functions/_lib/`, and `username_reservations` (`001`) has the `cleanup_expired_reservations()` function. The `rate_limits` table (`001`) has no scheduled cleanup in the migration set, so monitor table sizes in the Neon Console.
 
 ### CSP Violations
 

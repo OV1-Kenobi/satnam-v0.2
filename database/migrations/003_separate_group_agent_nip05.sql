@@ -80,23 +80,12 @@ CREATE TABLE IF NOT EXISTS agent_lightning_addresses (
 CREATE INDEX IF NOT EXISTS idx_agent_ln_agent ON agent_lightning_addresses(agent_profile_id);
 
 -- ---------------------------------------------------------------------------
--- 4. RLS: public read on nips, service_role write
+-- 4. Privilege hardening (Neon PostgreSQL — server role only, no PUBLIC access)
 -- ---------------------------------------------------------------------------
-ALTER TABLE group_nip05_identifiers ENABLE ROW LEVEL SECURITY;
-CREATE POLICY group_nip05_public_read ON group_nip05_identifiers FOR SELECT USING (true);
-CREATE POLICY group_nip05_service_write ON group_nip05_identifiers FOR ALL USING (current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role');
-
-ALTER TABLE group_lightning_addresses ENABLE ROW LEVEL SECURITY;
-CREATE POLICY group_ln_public_read ON group_lightning_addresses FOR SELECT USING (true);
-CREATE POLICY group_ln_service_write ON group_lightning_addresses FOR ALL USING (current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role');
-
-ALTER TABLE agent_nip05_identifiers ENABLE ROW LEVEL SECURITY;
-CREATE POLICY agent_nip05_public_read ON agent_nip05_identifiers FOR SELECT USING (true);
-CREATE POLICY agent_nip05_service_write ON agent_nip05_identifiers FOR ALL USING (current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role');
-
-ALTER TABLE agent_lightning_addresses ENABLE ROW LEVEL SECURITY;
-CREATE POLICY agent_ln_public_read ON agent_lightning_addresses FOR SELECT USING (true);
-CREATE POLICY agent_ln_service_write ON agent_lightning_addresses FOR ALL USING (current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role');
+REVOKE ALL ON TABLE group_nip05_identifiers   FROM PUBLIC;
+REVOKE ALL ON TABLE group_lightning_addresses FROM PUBLIC;
+REVOKE ALL ON TABLE agent_nip05_identifiers   FROM PUBLIC;
+REVOKE ALL ON TABLE agent_lightning_addresses FROM PUBLIC;
 
 COMMENT ON TABLE group_nip05_identifiers IS 'Separate directory: Group NIP-05 username→pubkey. Distinct from human nip05_identifiers per founder decision 2026-08-25.';
 COMMENT ON TABLE agent_nip05_identifiers IS 'Separate directory: Agent NIP-05 username→pubkey. Distinct for indexing agents separately.';

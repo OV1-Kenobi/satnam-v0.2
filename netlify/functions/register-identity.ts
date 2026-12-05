@@ -20,12 +20,12 @@
  */
 
 import type { Handler, HandlerResponse } from "@netlify/functions";
-import { createClient, type SupabaseClient } from '@supabase/supabase-js';
+import { getNeonClient, type NeonClient } from './_lib/neon-client';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { hexToBytes } from '@noble/hashes/utils';
 import { verifyNip98 } from '../../src/lib/nip98/verify';
-import { checkAndRecordAuthEvent, createSupabaseReplayStore, type SupabaseReplayClient } from './_lib/nip98-replay';
-import { enforceSharedRateLimit, createSupabaseRateLimitStore } from './_lib/rate-limit';
+import { checkAndRecordAuthEvent, createNeonReplayStore, type NeonReplayClient } from './_lib/nip98-replay';
+import { enforceSharedRateLimit, createNeonRateLimitStore } from './_lib/rate-limit';
 import {
   GENESIS_PREV_HASH,
   computeRowHash,
@@ -43,19 +43,11 @@ import {
 import type { AuthorityCredential } from '../../src/lib/vault/types';
 
 // ============================================================================
-// Supabase client
+// Neon PostgreSQL client (server-side DATABASE_URL, never exposed to client)
 // ============================================================================
 
-function getSupabase() {
-  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-  if (!key) {
-    // SECURITY: Write operations require the service_role key.
-    // Falling back to anon key would silently fail due to RLS, making
-    // registrations appear to succeed while actually being rejected.
-    throw new Error('SUPABASE_SERVICE_ROLE_KEY is not configured. Write operations require the service role key.');
-  }
-  return createClient(url, key);
+function getSupabase(): NeonClient {
+  return getNeonClient();
 }
 
 // ============================================================================
@@ -172,7 +164,7 @@ function getClientIP(headers: Record<string, string | undefined>): string {
 // ============================================================================
 
 async function checkPubkeyRateLimit(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   pubkey: string
 ): Promise<boolean> {
   const windowStart = new Date(Date.now() - RATE_LIMIT_WINDOW_MS).toISOString();
@@ -196,12 +188,12 @@ async function checkPubkeyRateLimit(
     return false;
   }
 
-  const total = (data ?? []).reduce((sum, row) => sum + ((row as { request_count?: number }).request_count ?? 0), 0);
+  const total = (data ?? []).reduce((sum: number, row: { request_count?: number }) => sum + (row.request_count ?? 0), 0);
   return total < RATE_LIMIT_MAX_PER_PUBKEY;
 }
 
 async function recordRateLimitEvent(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   pubkey: string,
   _ip: string
 ): Promise<void> {
@@ -253,7 +245,7 @@ async function recordRateLimitEvent(
 const BOT_ACTION_ENDPOINT = 'register-identity:bot';
 
 async function checkBotActionRateLimit(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   pubkey: string
 ): Promise<boolean> {
   const windowStart = new Date(Date.now() - RATE_LIMIT_WINDOW_MS).toISOString();
@@ -271,14 +263,14 @@ async function checkBotActionRateLimit(
   }
 
   const total = (data ?? []).reduce(
-    (sum, row) => sum + ((row as { request_count?: number }).request_count ?? 0),
+    (sum: number, row: { request_count?: number }) => sum + (row.request_count ?? 0),
     0
   );
   return total < RATE_LIMIT_MAX_PER_PUBKEY;
 }
 
 async function recordBotActionRateLimitEvent(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   pubkey: string
 ): Promise<void> {
   const windowStart = new Date();
@@ -360,7 +352,7 @@ type AuthorityOutcome = { ok: true } | { ok: false; statusCode: number; message:
  * `status: 'active'` filter, so an invited row cannot authorize a bot write.
  */
 async function requireActiveGuardianOrSteward(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   groupId: string,
   pubkey: string
 ): Promise<AuthorityOutcome> {
@@ -500,6 +492,10 @@ function refusalResponse(error: unknown, origin?: string): HandlerResponse {
  * only retries when the name is exactly `se_chain_unique`.
  */
 function constraintOf(error: unknown): string | null {
+  if (typeof error === 'object' && error !== null && 'constraint' in error) {
+    const c = (error as { constraint?: unknown }).constraint;
+    if (typeof c === 'string' && c.length > 0) return c;
+  }
   const message =
     typeof error === 'object' && error !== null && 'message' in error
       ? String((error as { message?: unknown }).message ?? '')
@@ -564,7 +560,7 @@ function asDelegationRow(row: unknown): DelegationRow {
 
 /** The subject's binding in the exact group. 404 when there is none. */
 async function loadBindingRow(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   groupId: string,
   subjectPubkey: string,
 ): Promise<BindingRow> {
@@ -587,7 +583,7 @@ async function loadBindingRow(
  * not resolve (`13` §5.2). 404 when absent, with no row content in the response.
  */
 async function loadDelegationRow(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   delegationId: string,
   groupId: string,
 ): Promise<DelegationRow> {
@@ -607,7 +603,7 @@ async function loadDelegationRow(
 
 /** The binding's one birth row, or null. A credential cannot be built without it. */
 async function loadBirthRow(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   groupId: string,
   bindingId: string,
 ): Promise<BirthRow | null> {
@@ -647,7 +643,7 @@ async function loadBirthRow(
  * is refused rather than choosing.
  */
 async function resolveBindingIssuer(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   groupId: string,
   subjectPubkey: string,
 ): Promise<string> {
@@ -693,7 +689,7 @@ async function resolveBindingIssuer(
  * not perform).
  */
 async function readRoleGrantStatuses(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   groupId: string,
   subjectPubkey: string,
 ): Promise<string[]> {
@@ -753,7 +749,7 @@ function toSpawnRow(row: Record<string, unknown>): SpawnEventRow {
 
 /** The group's chain head hash, or the genesis sentinel when the chain is empty. */
 async function readChainHead(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   groupId: string,
 ): Promise<string> {
   const { data, error } = await supabase
@@ -785,7 +781,7 @@ async function readChainHead(
  * refused (`05` §7.3).
  */
 async function appendSpawnEvent(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   input: SpawnAppendInput,
 ): Promise<SpawnEventRow> {
   const specHash = input.spec === null ? null : computeSpecHash(input.spec);
@@ -873,7 +869,7 @@ async function appendSpawnEvent(
  * in a structure nobody checked, which is worse than no proof.
  */
 async function readBirthProof(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   groupId: string,
   spawnSeq: number,
 ): Promise<BirthProof> {
@@ -913,7 +909,7 @@ async function readBirthProof(
 // ----------------------------------------------------------------------------
 
 async function sweepTombstones(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   groupId: string,
 ): Promise<void> {
   const { data: bindingData, error: bindingError } = await supabase
@@ -1014,7 +1010,7 @@ function comparableExpiry(value: string | null): string {
 }
 
 async function completeBindingDraft(
-  supabase: SupabaseClient<any>,
+  supabase: NeonClient,
   input: {
     readonly groupId: string;
     readonly subjectPubkey: string;
@@ -1353,7 +1349,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
   // Shared cross-instance tier (A-2 / founder W2.1): fail-open on store
   // outage per _lib/rate-limit.ts policy (defense-in-depth control).
   const sharedLimit = await enforceSharedRateLimit(
-    createSupabaseRateLimitStore(),
+    createNeonRateLimitStore(),
     clientIP,
     { endpoint: 'register-identity', limit: RATE_LIMIT_MAX_IP, windowMs: RATE_LIMIT_WINDOW_IP_MS },
   );
@@ -1388,7 +1384,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
   //    captured token never gets an untracked execution here. ──
   if (authOutcome.eventId) {
     const replay = await checkAndRecordAuthEvent(
-      createSupabaseReplayStore(supabase as unknown as SupabaseReplayClient),
+      createNeonReplayStore(supabase as unknown as NeonReplayClient),
       authOutcome.eventId,
       { outagePolicy: 'fail-closed' },
     );
@@ -2933,16 +2929,19 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
       const isImported2 = lud16DomainRaw2 !== `${subdomain_prefix}.${root_domain}` && lud16DomainRaw2 !== requestedDomain;
       const { error: updErr } = await supabase
         .from('lightning_addresses')
-        .upsert({
-          username,
-          subdomain_prefix: isImported2 ? ludSub2 : subdomain_prefix,
-          root_domain: isImported2 ? ludRoot2 : root_domain,
-          lnurl_callback: `https://${lud16DomainRaw2}/.well-known/lnurlp/${username}`,
-          is_imported: isImported2,
-          min_sendable_msats: 1000,
-          max_sendable_msats: 100000000000,
-          metadata_json: JSON.stringify([['text/identifier', `${lud16}`]]),
-        });
+        .upsert(
+          {
+            username,
+            subdomain_prefix: isImported2 ? ludSub2 : subdomain_prefix,
+            root_domain: isImported2 ? ludRoot2 : root_domain,
+            lnurl_callback: `https://${lud16DomainRaw2}/.well-known/lnurlp/${username}`,
+            is_imported: isImported2,
+            min_sendable_msats: 1000,
+            max_sendable_msats: 100000000000,
+            metadata_json: JSON.stringify([['text/identifier', `${lud16}`]]),
+          },
+          { onConflict: 'username' },
+        );
       if (updErr) {
         console.error('[register-identity] DB error (update lightning):', updErr.message);
         return errorResponse(500, 'Internal server error', requestOrigin);

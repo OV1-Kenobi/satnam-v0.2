@@ -10,7 +10,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 import {
   enforceSharedRateLimit,
-  createSupabaseRateLimitStore,
+  createNeonRateLimitStore,
   type RateLimitStore,
   type ConsumeOutcome,
 } from '../../netlify/functions/_lib/rate-limit';
@@ -166,16 +166,16 @@ function makeRpcClient(results: Array<{ data?: unknown; error?: { message?: stri
   };
 }
 
-describe('createSupabaseRateLimitStore', () => {
+describe('createNeonRateLimitStore', () => {
   it("maps count <= limit to 'allowed'", async () => {
     const db = makeRpcClient([{ data: 2 }]);
-    const store = createSupabaseRateLimitStore(db as never);
+    const store = createNeonRateLimitStore(db as never);
     expect(await store.consume('1.2.3.4', 'e', new Date(0).toISOString(), 3)).toBe('allowed');
   });
 
   it("maps count > limit to 'blocked'", async () => {
     const db = makeRpcClient([{ data: 4 }]);
-    const store = createSupabaseRateLimitStore(db as never);
+    const store = createNeonRateLimitStore(db as never);
     expect(await store.consume('1.2.3.4', 'e', new Date(0).toISOString(), 3)).toBe('blocked');
   });
 
@@ -183,7 +183,7 @@ describe('createSupabaseRateLimitStore', () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const db = makeRpcClient([{ error: { message: 'relation does not exist' } }]);
-      const store = createSupabaseRateLimitStore(db as never);
+      const store = createNeonRateLimitStore(db as never);
       expect(await store.consume('1.2.3.4', 'e', new Date(0).toISOString(), 3)).toBe('error');
     } finally {
       errSpy.mockRestore();
@@ -194,7 +194,7 @@ describe('createSupabaseRateLimitStore', () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const db = makeRpcClient([{ data: 'garbage' }]);
-      const store = createSupabaseRateLimitStore(db as never);
+      const store = createNeonRateLimitStore(db as never);
       expect(await store.consume('1.2.3.4', 'e', new Date(0).toISOString(), 3)).toBe('error');
     } finally {
       errSpy.mockRestore();
@@ -203,7 +203,7 @@ describe('createSupabaseRateLimitStore', () => {
 
   it('purgeExpired deletes counters older than the retention cutoff', async () => {
     const db = makeRpcClient([]);
-    const store = createSupabaseRateLimitStore(db as never);
+    const store = createNeonRateLimitStore(db as never);
     const now = Date.now();
     await store.purgeExpired(now);
     const [column, cutoffIso] = db.ltCalls[0]!;
@@ -212,21 +212,22 @@ describe('createSupabaseRateLimitStore', () => {
   });
 
   it("reports 'error' without env-configured client", async () => {
-    const savedUrl = process.env.SUPABASE_URL;
-    const savedKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    delete process.env.SUPABASE_URL;
-    delete process.env.VITE_SUPABASE_URL;
-    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-    delete process.env.SUPABASE_ANON_KEY;
+    const savedDbUrl = process.env.DATABASE_URL;
+    const savedNetlifyDbUrl = process.env.NETLIFY_DATABASE_URL;
+    const savedNeonDbUrl = process.env.NEON_DATABASE_URL;
+    delete process.env.DATABASE_URL;
+    delete process.env.NETLIFY_DATABASE_URL;
+    delete process.env.NEON_DATABASE_URL;
     try {
       vi.resetModules();
-      const { createSupabaseRateLimitStore: freshStore } = await import(
+      const { createNeonRateLimitStore: freshStore } = await import(
         '../../netlify/functions/_lib/rate-limit'
       );
       expect(await freshStore().consume('1.2.3.4', 'e', new Date(0).toISOString(), 3)).toBe('error');
     } finally {
-      if (savedUrl) process.env.SUPABASE_URL = savedUrl;
-      if (savedKey) process.env.SUPABASE_SERVICE_ROLE_KEY = savedKey;
+      if (savedDbUrl) process.env.DATABASE_URL = savedDbUrl;
+      if (savedNetlifyDbUrl) process.env.NETLIFY_DATABASE_URL = savedNetlifyDbUrl;
+      if (savedNeonDbUrl) process.env.NEON_DATABASE_URL = savedNeonDbUrl;
       vi.resetModules();
     }
   });

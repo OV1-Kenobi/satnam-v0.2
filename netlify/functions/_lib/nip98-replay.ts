@@ -13,7 +13,7 @@
  * ## Why not an in-memory Map
  *
  * Netlify functions are stateless and multi-instance: a process-local Map is
- * per-lambda-instance only. The authoritative store is the Supabase table
+ * per-lambda-instance only. The authoritative store is the Neon PostgreSQL table
  * `nip98_seen_events` (event_id PRIMARY KEY — see migration
  * database/migrations/005_nip98_seen_events.sql). A single INSERT relying on
  * the primary-key constraint makes first-seen vs replay resolution atomic at
@@ -57,7 +57,7 @@
  * request itself.
  */
 
-import { getSharedSupabaseClient } from './supabase-client';
+import { getSharedNeonClient } from './neon-client';
 
 /** Replay protection TTL. Must be >= ±60s verify window + clock-skew margin. */
 export const NIP98_REPLAY_TTL_MS = 5 * 60_000;
@@ -180,74 +180,61 @@ export async function checkAndRecordAuthEvent(
       if (outagePolicy === 'fail-closed') {
         console.error(
           '[nip98-replay] dedupe store unavailable — REJECTING request '
-          + '(fail-closed policy on mutating endpoint). Investigate Supabase connectivity.',
+          + '(fail-closed policy on mutating endpoint). Investigate Neon connectivity.',
         );
         return { allowed: false, reason: 'store_unavailable' };
       }
       console.error(
         '[nip98-replay] dedupe store unavailable — allowing request (fail-open). '
-        + 'Replay protection degraded; investigate Supabase connectivity.',
+        + 'Replay protection degraded; investigate Neon connectivity.',
       );
       return { allowed: true };
   }
 }
 
 // ---------------------------------------------------------------------------
-// Supabase adapter (production store)
+// Neon PostgreSQL adapter (production store)
 // ---------------------------------------------------------------------------
 
 /**
- * Structural surface of the Supabase client used by the adapter. Real
- * supabase-js query builders are thenable, so awaiting them satisfies these
- * promise-returning signatures; callers holding a full SupabaseClient cast
- * via `as unknown as SupabaseReplayClient`.
+ * Structural surface of the Neon client used by the adapter.
  */
-export interface SupabaseReplayClient {
+export interface NeonReplayClient {
   from(table: string): {
-    insert(row: unknown): Promise<{ error: { code?: string; message?: string } | null }>;
+    insert(row: Record<string, unknown>): PromiseLike<{ error: { code?: string; message?: string } | null }>;
     delete(): {
-      lt(column: string, value: string): Promise<{ error: { message?: string } | null }>;
+      lt(column: string, value: string): PromiseLike<{ error: { message?: string } | null }>;
     };
   };
 }
 
-/** Lazily-resolved shared client (delegates to _lib/supabase-client). */
-let sharedClient: SupabaseReplayClient | null | undefined;
-
-async function getSharedSupabase(): Promise<SupabaseReplayClient | null> {
-  if (sharedClient !== undefined) return sharedClient;
-  const resolved = (await getSharedSupabaseClient()) as SupabaseReplayClient | null;
-  sharedClient = resolved ?? null;
-  return sharedClient;
-}
-
 /**
- * Production ReplayStore backed by the nip98_seen_events Supabase table.
+ * Production ReplayStore backed by the nip98_seen_events Neon table.
  *
- * @param supabase - Optional client to reuse (functions that already hold one,
- *   e.g. register-identity / issuer-registry). When omitted, a lazily-created
- *   service-role client from env is used; when env is unconfigured the store
- *   reports 'error' (→ documented fail-open behavior).
+ * @param client - Optional client to reuse (functions that already hold one,
+ *   e.g. register-identity / issuer-registry). When omitted, the shared Neon
+ *   client from env (`DATABASE_URL`) is used; when env is unconfigured the
+ *   store reports 'error' (handled per caller `outagePolicy`).
  */
-export function createSupabaseReplayStore(
-  supabase?: SupabaseReplayClient | null,
+export function createNeonReplayStore(
+  client?: NeonReplayClient | null,
 ): ReplayStore {
-  async function resolveClient(): Promise<SupabaseReplayClient | null> {
-    if (supabase !== undefined && supabase !== null) return supabase;
-    return getSharedSupabase();
+  function resolveClient(): NeonReplayClient | null {
+    if (client !== undefined && client !== null) return client;
+    return getSharedNeonClient() as NeonReplayClient | null;
   }
 
   return {
     async tryRecord(eventId, nowMs): Promise<TryRecordOutcome> {
-      const client = await resolveClient();
-      if (!client) return 'error';
+      const db = resolveClient();
+      if (!db) return 'error';
       try {
-        const { error } = await client.from('nip98_seen_events').insert({
+        const { error } = await db.from('nip98_seen_events').insert({
           event_id: eventId,
           inserted_at: new Date(nowMs).toISOString(),
         });
         if (!error) return 'inserted';
-        // PostgREST surfaces unique-violation as SQLSTATE 23505.
+        // PostgreSQL surfaces unique-violation as SQLSTATE 23505.
         if (
           error.code === '23505' ||
           /duplicate key|unique constraint/i.test(error.message ?? '')
@@ -269,11 +256,11 @@ export function createSupabaseReplayStore(
     },
 
     async purgeExpired(nowMs): Promise<void> {
-      const client = await resolveClient();
-      if (!client) return;
+      const db = resolveClient();
+      if (!db) return;
       try {
         const cutoffIso = new Date(nowMs - NIP98_REPLAY_TTL_MS).toISOString();
-        await client.from('nip98_seen_events').delete().lt('inserted_at', cutoffIso);
+        await db.from('nip98_seen_events').delete().lt('inserted_at', cutoffIso);
       } catch (err) {
         console.warn(
           '[nip98-replay] purge threw (non-fatal):',

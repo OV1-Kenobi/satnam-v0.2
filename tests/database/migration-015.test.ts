@@ -645,28 +645,20 @@ describe('migration 015 — D-2 amendment: deferrability (B1) and withdrawal ref
   });
 });
 
-describe('migration 015 — RLS and REVOKE', () => {
-  it('enables RLS on spawn_events', () => {
-    expect(flat(statement('ALTER TABLE spawn_events ENABLE ROW LEVEL SECURITY'))).toBe(
-      'ALTER TABLE spawn_events ENABLE ROW LEVEL SECURITY;',
-    );
+describe('migration 015 — Neon PostgreSQL privilege hardening (REVOKE FROM PUBLIC)', () => {
+  it('contains no Supabase PostgREST RLS policies or Supabase-only roles in executable SQL', () => {
+    const codeOnly = SQL.split(/\r?\n/)
+      .filter((line) => !line.trimStart().startsWith('--'))
+      .join('\n');
+    expect(codeOnly).not.toContain('CREATE POLICY');
+    expect(codeOnly).not.toContain('request.jwt.claims');
+    expect(codeOnly).not.toContain('FROM anon, authenticated');
   });
 
-  it('has one service-role policy using the 010 claim expression', () => {
-    const policy = flat(statement('CREATE POLICY se_service_only'));
-    expect(policy).toContain('ON spawn_events');
-    expect(policy).toContain('FOR ALL');
-    expect(policy).toContain(
-      "current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'",
-    );
-    // Exactly one policy on the table: no public or authenticated read path.
-    expect(SQL.match(/CREATE POLICY /g)?.length).toBe(1);
-  });
-
-  it('revokes anon and authenticated, leaving service_role out of the revoke list', () => {
+  it('revokes all privileges on spawn_events from PUBLIC', () => {
     expect(
-      flat(statement('REVOKE ALL ON TABLE spawn_events FROM anon, authenticated')),
-    ).toBe('REVOKE ALL ON TABLE spawn_events FROM anon, authenticated;');
+      flat(statement('REVOKE ALL ON TABLE spawn_events FROM PUBLIC')),
+    ).toBe('REVOKE ALL ON TABLE spawn_events FROM PUBLIC;');
   });
 });
 

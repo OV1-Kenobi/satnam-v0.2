@@ -645,26 +645,10 @@ COMMENT ON FUNCTION da_supersede_and_insert(uuid, text, text, integer[], timesta
 IS 'Atomic supersession: revokes the one active delegation for (group_id, delegatee) and inserts its replacement in one transaction, returning the new id. FOR UPDATE serialises two concurrent supersessions. SECURITY INVOKER: the function adds no privilege over the service-role caller and cannot bypass RLS. Accepted reasons: superseded | compromised; a non-superseded reason without an existing active delegation raises check_violation. WITHDRAWAL IS NOT SUPPORTED by this function: p_reason = ''withdrawn'' raises feature_not_supported (SQLSTATE 0A000) and writes nothing, because a withdrawal has no successor and this function always inserts one; a revoke-only withdrawal path is deferred to a later change-group.';
 
 -- =============================================================================
--- 5. Row Level Security — spawn_events is service-role only
---
--- A browser therefore cannot read the chain (`010:423-426` pattern), so a leaf
--- cannot prove its own descent by querying. The proof surface is export at
--- birth: the birth response carries the event identifier, the row hash, the
--- parent's hash and the group's genesis hash (`05` §7.1).
+-- 5. Privilege hardening (Neon PostgreSQL — server role only, no PUBLIC access)
 -- =============================================================================
 
-ALTER TABLE spawn_events ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY se_service_only
-  ON spawn_events
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
-
--- Belt-and-braces on top of RLS, following the REVOKE precedent in 007 and the
--- identical block in 010: service_role is intentionally NOT in this list.
-REVOKE ALL ON TABLE spawn_events FROM anon, authenticated;
+REVOKE ALL ON TABLE spawn_events FROM PUBLIC;
 
 -- =============================================================================
 -- 6. Comments for documentation — spawn_events

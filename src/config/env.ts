@@ -6,9 +6,10 @@
  * Never read import.meta.env directly from feature code.
  *
  * Required variables (missing any of these will throw at startup):
- *   VITE_SUPABASE_URL        — Supabase project URL
- *   VITE_SUPABASE_ANON_KEY   — Supabase anonymous (public) key
  *   VITE_PYLON_RELAY         — Primary Nostr relay (Pylon WSS URL)
+ *
+ * Server-side database connectivity (Neon PostgreSQL) lives exclusively in
+ * Netlify Functions via `DATABASE_URL` and is never exposed to the browser.
  *
  * Optional variables (have safe defaults):
  *   VITE_FALLBACK_RELAYS     — Comma-separated list of fallback relay URLs
@@ -24,8 +25,6 @@
 /** Validated, parsed environment configuration */
 interface EnvConfig {
   // ── Required ──────────────────────────────────────────────────────────────
-  supabaseUrl: string;
-  supabaseAnonKey: string;
   pylonRelay: string;
 
   // ── Optional (with defaults) ──────────────────────────────────────────────
@@ -103,33 +102,6 @@ function validateRelayUrl(url: string, varName: string): string {
 }
 
 /**
- * Validate a Supabase URL format.
- */
-function validateSupabaseUrl(url: string): string {
-  try {
-    const parsed = new URL(url);
-    if (parsed.protocol !== 'https:' && parsed.protocol !== 'http:') {
-      throw new Error(`Supabase URL must use https://, got: ${parsed.protocol}`);
-    }
-    if (!parsed.hostname.includes('supabase.co') && !parsed.hostname.includes('localhost')) {
-      // Allow custom domains, but warn in development
-      if (import.meta.env.DEV) {
-        console.warn(
-          `[Satnam Config] VITE_SUPABASE_URL does not contain "supabase.co". ` +
-          `If using a custom domain, this warning can be ignored.`
-        );
-      }
-    }
-  } catch (err) {
-    throw new Error(
-      `[Satnam Config] Invalid VITE_SUPABASE_URL: "${url}"\n` +
-      `  ${err instanceof Error ? err.message : String(err)}`
-    );
-  }
-  return url;
-}
-
-/**
  * Parse the VITE_APP_ENV variable into a typed union.
  */
 function parseAppEnv(raw: string): 'development' | 'staging' | 'production' {
@@ -153,8 +125,6 @@ let _config: EnvConfig;
 
 function buildConfig(): EnvConfig {
   // ── Required ──────────────────────────────────────────────────────────────
-  const supabaseUrl    = validateSupabaseUrl(requireEnv('VITE_SUPABASE_URL'));
-  const supabaseAnonKey = requireEnv('VITE_SUPABASE_ANON_KEY');
   const pylonRelay     = validateRelayUrl(requireEnv('VITE_PYLON_RELAY'), 'VITE_PYLON_RELAY');
 
   // ── Optional ──────────────────────────────────────────────────────────────
@@ -191,8 +161,6 @@ function buildConfig(): EnvConfig {
   };
 
   return {
-    supabaseUrl,
-    supabaseAnonKey,
     pylonRelay,
     fallbackRelays,
     appEnv,
@@ -211,23 +179,6 @@ function getConfig(): EnvConfig {
 //
 // All callers use these typed getter functions. This keeps import.meta.env
 // access confined to this module and makes mocking in tests straightforward.
-
-/**
- * Returns the Supabase project URL.
- * @example "https://xyzcompany.supabase.co"
- */
-export function getSupabaseUrl(): string {
-  return getConfig().supabaseUrl;
-}
-
-/**
- * Returns the Supabase anonymous key (public — safe to expose to clients).
- * This is the `anon` key, not the `service_role` key.
- * The service_role key is only used in Netlify functions via server env vars.
- */
-export function getSupabaseAnonKey(): string {
-  return getConfig().supabaseAnonKey;
-}
 
 /**
  * Returns the primary Pylon relay WSS URL.

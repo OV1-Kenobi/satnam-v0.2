@@ -15,27 +15,14 @@
  */
 
 import type { Handler, HandlerResponse } from "@netlify/functions";
-import { createClient } from '@supabase/supabase-js';
+import { getNeonClient } from './_lib/neon-client';
 
 // ============================================================================
-// Supabase client (service role — Netlify env vars, never exposed to client)
+// Neon PostgreSQL client (server-side DATABASE_URL, never exposed to client)
 // ============================================================================
 
 function getSupabase() {
-  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
-  // Read-only function. Since migration 013 the tables read below
-  // (nip05_identifiers, username_reservations) are service-only: their
-  // public-read policies were dropped and anon/authenticated privileges
-  // revoked, so the service-role key is required and the anon fallback can no
-  // longer read. (Comment corrected for the 013 read posture; key logic unchanged.)
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    '';
-  if (!key) {
-    throw new Error('Neither SUPABASE_SERVICE_ROLE_KEY nor SUPABASE_ANON_KEY is configured.');
-  }
-  return createClient(url, key);
+  return getNeonClient();
 }
 
 // ============================================================================

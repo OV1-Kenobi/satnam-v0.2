@@ -99,26 +99,9 @@ CREATE INDEX IF NOT EXISTS idx_fmb_nfc_card
   ON frost_mfa_bindings (nfc_card_id);
 
 -- ---------------------------------------------------------------------------
--- Row Level Security — draft proposal following 001/002 pattern
--- (service_role only; bindings gate signing authority). Founder + Security
--- to confirm. No public read proposed for this table.
+-- Privilege hardening (Neon PostgreSQL — server role only, no PUBLIC access)
 -- ---------------------------------------------------------------------------
-ALTER TABLE frost_mfa_bindings ENABLE ROW LEVEL SECURITY;
-
--- Re-run safety (finding 77): the policy is dropped first, the same
--- DROP ... IF EXISTS + CREATE pattern 013/014 use for policies and triggers.
-DROP POLICY IF EXISTS fmb_service_only ON frost_mfa_bindings;
-
-CREATE POLICY fmb_service_only
-  ON frost_mfa_bindings
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
-
--- Belt-and-braces on top of RLS, following the REVOKE precedent in 007 and 010
--- (finding 76). service_role is intentionally NOT in this list.
-REVOKE ALL ON TABLE frost_mfa_bindings FROM anon, authenticated;
+REVOKE ALL ON TABLE frost_mfa_bindings FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
 -- Comments for documentation

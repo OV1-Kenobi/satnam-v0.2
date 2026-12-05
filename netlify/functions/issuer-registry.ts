@@ -29,22 +29,17 @@
  */
 
 import type { Handler, HandlerResponse } from "@netlify/functions";
-import { createClient } from '@supabase/supabase-js';
+import { getNeonClient } from './_lib/neon-client';
 import { verifyNip98 } from '../../src/lib/nip98/verify';
-import { checkAndRecordAuthEvent, createSupabaseReplayStore } from './_lib/nip98-replay';
-import { enforceSharedRateLimit, createSupabaseRateLimitStore } from './_lib/rate-limit';
+import { checkAndRecordAuthEvent, createNeonReplayStore } from './_lib/nip98-replay';
+import { enforceSharedRateLimit, createNeonRateLimitStore } from './_lib/rate-limit';
 
 // ============================================================================
-// Supabase client
+// Neon PostgreSQL client (server-side DATABASE_URL, never exposed to client)
 // ============================================================================
 
 function getSupabase() {
-  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || '';
-  const key = process.env.SUPABASE_SERVICE_ROLE_KEY || '';
-  if (!key) {
-    throw new Error('SUPABASE_SERVICE_ROLE_KEY is not configured. Write operations require the service role key.');
-  }
-  return createClient(url, key);
+  return getNeonClient();
 }
 
 // ============================================================================
@@ -179,7 +174,7 @@ async function handlePost(
   // the MUTATING path only — the public GET discovery endpoint stays on its
   // in-memory tier.
   const sharedLimit = await enforceSharedRateLimit(
-    createSupabaseRateLimitStore(),
+    createNeonRateLimitStore(),
     clientIP,
     { endpoint: 'issuer-registry', limit: RATE_LIMIT_MAX_IP, windowMs: RATE_LIMIT_WINDOW_MS },
   );
@@ -212,7 +207,7 @@ async function handlePost(
   //    Runs after verify, before body parsing or any other DB access. ──
   if (authOutcome.eventId) {
     const replay = await checkAndRecordAuthEvent(
-      createSupabaseReplayStore(),
+      createNeonReplayStore(),
       authOutcome.eventId,
       { outagePolicy: 'fail-closed' },
     );

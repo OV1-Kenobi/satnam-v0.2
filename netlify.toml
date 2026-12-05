@@ -28,7 +28,7 @@
     # NIP-44 end-to-end encrypted, so a listed relay sees ciphertext plus
     # metadata only. Relays OUTSIDE this catalog stay blocked pending the
     # future nwc-proxy transport upgrade.
-    Content-Security-Policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss://pylon.openagents.com wss://relay.satnam.pub wss://nos.lol wss://relay.damus.io wss://relay.nostr.band wss://nostr.wine wss://relay.primal.net wss://relay.getalby.com wss://relay.mutinywallet.com wss://nostr.mutinywallet.com wss://nostr.bitcoiner.social https://*.supabase.co; img-src 'self' data: blob: https:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
+    Content-Security-Policy = "default-src 'self'; script-src 'self' 'wasm-unsafe-eval'; style-src 'self' 'unsafe-inline'; connect-src 'self' wss://pylon.openagents.com wss://relay.satnam.pub wss://nos.lol wss://relay.damus.io wss://relay.nostr.band wss://nostr.wine wss://relay.primal.net wss://relay.getalby.com wss://relay.mutinywallet.com wss://nostr.mutinywallet.com wss://nostr.bitcoiner.social; img-src 'self' data: blob: https:; font-src 'self'; object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'"
     X-Frame-Options = "DENY"
     X-Content-Type-Options = "nosniff"
     X-XSS-Protection = "1; mode=block"

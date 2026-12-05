@@ -169,32 +169,15 @@ CREATE TRIGGER ir_updated_at BEFORE UPDATE ON issuer_registry FOR EACH ROW EXECU
 -- No DDL needed — rate_limits already correct per 001. This comment documents C5 alignment check.
 
 -- =============================================================================
--- Row Level Security (service_role write, appropriate read)
+-- Privilege hardening (Neon PostgreSQL — server role only, no PUBLIC access)
 -- =============================================================================
-ALTER TABLE groups ENABLE ROW LEVEL SECURITY;
-CREATE POLICY groups_public_read ON groups FOR SELECT USING (true);
-CREATE POLICY groups_service_write ON groups FOR ALL USING (current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role');
-
-ALTER TABLE group_members ENABLE ROW LEVEL SECURITY;
-CREATE POLICY gm_public_read ON group_members FOR SELECT USING (true);
-CREATE POLICY gm_service_write ON group_members FOR ALL USING (current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role');
-
-ALTER TABLE group_invitations ENABLE ROW LEVEL SECURITY;
-CREATE POLICY gi_service_only ON group_invitations FOR ALL USING (current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role');
-
-ALTER TABLE agent_profiles ENABLE ROW LEVEL SECURITY;
-CREATE POLICY ap_public_read ON agent_profiles FOR SELECT USING (true);
-CREATE POLICY ap_service_write ON agent_profiles FOR ALL USING (current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role');
-
-ALTER TABLE agent_spend_policies ENABLE ROW LEVEL SECURITY;
-CREATE POLICY asp_service_only ON agent_spend_policies FOR ALL USING (current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role');
-
-ALTER TABLE agent_delegation_constraints ENABLE ROW LEVEL SECURITY;
-CREATE POLICY adc_service_only ON agent_delegation_constraints FOR ALL USING (current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role');
-
-ALTER TABLE issuer_registry ENABLE ROW LEVEL SECURITY;
-CREATE POLICY ir_public_read ON issuer_registry FOR SELECT USING (true);
-CREATE POLICY ir_service_write ON issuer_registry FOR ALL USING (current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role');
+REVOKE ALL ON TABLE groups                       FROM PUBLIC;
+REVOKE ALL ON TABLE group_members                FROM PUBLIC;
+REVOKE ALL ON TABLE group_invitations            FROM PUBLIC;
+REVOKE ALL ON TABLE agent_profiles               FROM PUBLIC;
+REVOKE ALL ON TABLE agent_spend_policies         FROM PUBLIC;
+REVOKE ALL ON TABLE agent_delegation_constraints FROM PUBLIC;
+REVOKE ALL ON TABLE issuer_registry              FROM PUBLIC;
 
 -- =============================================================================
 -- Comments

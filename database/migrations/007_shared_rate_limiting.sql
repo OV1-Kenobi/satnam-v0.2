@@ -37,7 +37,8 @@ CREATE TABLE IF NOT EXISTS rate_limit_counters (
 
 CREATE INDEX IF NOT EXISTS idx_rlc_window_start ON rate_limit_counters(window_start);
 
-ALTER TABLE rate_limit_counters ENABLE ROW LEVEL SECURITY;
+-- Server-side access only (Neon PostgreSQL — revoke PUBLIC access).
+REVOKE ALL ON TABLE rate_limit_counters FROM PUBLIC;
 
 -- Atomic consume: insert-or-increment, returning the new count in one
 -- statement. p_limit is applied by the CALLER (adapter compares count <= limit)
@@ -68,11 +69,12 @@ BEGIN
 END;
 $$;
 
+-- Standard PostgreSQL privilege hardening (Neon — no Supabase anon/authenticated/service_role).
+-- The database owner (e.g. neondb_owner) retains EXECUTE and table privileges;
+-- if you connect via a dedicated non-owner app role, grant EXECUTE on
+-- increment_rate_limit(...) and DML on rate_limit_counters to that role.
 REVOKE ALL ON FUNCTION increment_rate_limit(text, text, timestamptz, integer) FROM PUBLIC;
--- N-6 fix: EXECUTE defaults to PUBLIC, so the REVOKE above would strip the
--- service role too and leave the shared limiter silently inert (fail-open).
-GRANT EXECUTE ON FUNCTION increment_rate_limit(text, text, timestamptz, integer) TO service_role;
-REVOKE ALL ON TABLE rate_limit_counters FROM anon, authenticated;
+REVOKE ALL ON TABLE rate_limit_counters FROM PUBLIC;
 
 COMMENT ON TABLE rate_limit_counters IS
   'Shared cross-instance rate-limit counters (A-2). Identifier is the '

@@ -17,27 +17,14 @@
  */
 
 import type { Handler, HandlerResponse } from "@netlify/functions";
-import { createClient } from "@supabase/supabase-js";
+import { getNeonClient } from "./_lib/neon-client";
 
 // ============================================================================
 // Supabase client (service role — Netlify env vars, never exposed to client)
 // ============================================================================
 
 function getSupabase() {
-  const url = process.env.SUPABASE_URL || process.env.VITE_SUPABASE_URL || "";
-  // Read-only function. Since migration 013 the public-read tables (including
-  // nip05_identifiers, read below) are service-only: their public-read RLS
-  // policies were dropped and anon/authenticated privileges revoked, so the
-  // service-role key is required and the anon fallback below can no longer read.
-  // (Comment corrected for the 013 read posture; the key logic is unchanged.)
-  const key =
-    process.env.SUPABASE_SERVICE_ROLE_KEY ||
-    process.env.SUPABASE_ANON_KEY ||
-    "";
-  if (!key) {
-    throw new Error('Neither SUPABASE_SERVICE_ROLE_KEY nor SUPABASE_ANON_KEY is configured.');
-  }
-  return createClient(url, key);
+  return getNeonClient();
 }
 
 // ============================================================================

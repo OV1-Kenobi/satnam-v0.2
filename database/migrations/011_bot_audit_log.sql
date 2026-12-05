@@ -146,22 +146,9 @@ CREATE INDEX IF NOT EXISTS idx_sea_event_kind
   ON sign_event_audit (event_kind);
 
 -- =============================================================================
--- Row Level Security — service_role only.
--- The audit log is written exclusively by the sign-event decision path, which
--- is a server-side service_role path. No public read, no authenticated read.
+-- Privilege hardening (Neon PostgreSQL — server role only, no PUBLIC access)
 -- =============================================================================
-ALTER TABLE sign_event_audit ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY sea_service_only
-  ON sign_event_audit
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
-
--- Belt-and-braces on top of RLS, following the REVOKE precedent in 007.
--- service_role is intentionally NOT in this list.
-REVOKE ALL ON TABLE sign_event_audit FROM anon, authenticated;
+REVOKE ALL ON TABLE sign_event_audit FROM PUBLIC;
 
 -- =============================================================================
 -- Comments for documentation

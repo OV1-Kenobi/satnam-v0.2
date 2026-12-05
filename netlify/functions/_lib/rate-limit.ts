@@ -1,13 +1,13 @@
 // Shared Netlify function library — NOT a deployable function.
 
-import { getSharedSupabaseClient } from './supabase-client';
+import { getSharedNeonClient } from './neon-client';
 
 /**
  * Cross-instance rate limiting (A-2 / founder W2-5 override, 2026-08-25).
  *
  * Two-tier design: each function KEEPS its process-local in-memory Map as
  * the first-line fast path (zero latency, absorbs bursts); this module adds
- * a SHARED Supabase-backed counter so ceilings hold across lambda instances
+ * a SHARED Neon-backed counter so ceilings hold across lambda instances
  * and cold starts on the endpoints that matter.
  *
  * ## Atomicity
@@ -29,7 +29,7 @@ import { getSharedSupabaseClient } from './supabase-client';
  * during a limiter-store outage, requests proceed and are still bounded by
  * (a) the per-instance in-memory tier that stays up regardless and (b)
  * NIP-98 signature requirements + downstream business constraints. Failing
- * closed here would let any Supabase blip take down all five functions for
+ * closed here would let any Neon blip take down all five functions for
  * a purely volumetric protection — the opposite tradeoff of Decision 2,
  * which fails closed precisely BECAUSE replay-dedupe skip equals untracked
  * execution. Do NOT "fix" this by symmetry with Decision 2.
@@ -147,17 +147,17 @@ export async function enforceSharedRateLimit(
 }
 
 // ---------------------------------------------------------------------------
-// Supabase adapter (production store; migration 007 schema + RPC)
+// Neon PostgreSQL adapter (production store; migration 007 schema + RPC)
 // ---------------------------------------------------------------------------
 
-interface SupabaseRateLimitClient {
+export interface NeonRateLimitClient {
   rpc(fn: string, args: Record<string, unknown>): Promise<{
     data: unknown;
     error: { message?: string } | null;
   }>;
   from(table: string): {
     delete(): {
-      lt(column: string, value: string): Promise<{ error: { message?: string } | null }>;
+      lt(column: string, value: string): PromiseLike<{ error: { message?: string } | null }>;
     };
   };
 }
@@ -165,24 +165,23 @@ interface SupabaseRateLimitClient {
 /**
  * Production RateLimitStore backed by rate_limit_counters + the atomic
  * increment_rate_limit RPC (migration 007). Pass an existing client to reuse
- * it; otherwise a lazily-created service-role client from env is used; when
+ * it; otherwise the shared Neon client from env (`DATABASE_URL`) is used; when
  * env is unconfigured every consume reports 'error' (→ documented fail-open).
  */
-export function createSupabaseRateLimitStore(
-  supabase?: SupabaseRateLimitClient | null,
+export function createNeonRateLimitStore(
+  client?: NeonRateLimitClient | null,
 ): RateLimitStore {
-  async function resolveClient(): Promise<SupabaseRateLimitClient | null> {
-    if (supabase !== undefined && supabase !== null) return supabase;
-    const resolved = await getSharedSupabaseClient();
-    return (resolved as SupabaseRateLimitClient | null) ?? null;
+  function resolveClient(): NeonRateLimitClient | null {
+    if (client !== undefined && client !== null) return client;
+    return getSharedNeonClient() as NeonRateLimitClient | null;
   }
 
   return {
     async consume(identifier, endpoint, windowStartIso, limit): Promise<ConsumeOutcome> {
-      const client = await resolveClient();
-      if (!client) return 'error';
+      const db = resolveClient();
+      if (!db) return 'error';
       try {
-        const { data, error } = await client.rpc('increment_rate_limit', {
+        const { data, error } = await db.rpc('increment_rate_limit', {
           p_identifier: identifier,
           p_endpoint: endpoint,
           p_window_start: windowStartIso,
@@ -205,12 +204,12 @@ export function createSupabaseRateLimitStore(
     },
 
     async purgeExpired(nowMs): Promise<void> {
-      const client = await resolveClient();
-      if (!client) return;
+      const db = resolveClient();
+      if (!db) return;
       try {
         // Delete counters whose ENTIRE window ended before the cutoff.
         const cutoffIso = new Date(nowMs - 24 * 60 * 60 * 1000).toISOString();
-        await client.from('rate_limit_counters').delete().lt('window_start', cutoffIso);
+        await db.from('rate_limit_counters').delete().lt('window_start', cutoffIso);
       } catch (err) {
         console.warn('[rate-limit] purge threw (non-fatal):', err instanceof Error ? err.message : String(err));
       }

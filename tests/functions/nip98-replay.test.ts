@@ -17,7 +17,7 @@ import { describe, it, expect, vi } from 'vitest';
 
 import {
   checkAndRecordAuthEvent,
-  createSupabaseReplayStore,
+  createNeonReplayStore,
   NIP98_REPLAY_TTL_MS,
   NIP98_REPLAY_MIN_TTL_MS,
   type ReplayStore,
@@ -214,16 +214,16 @@ function makeSupabaseMock(insertResults: Array<{ code?: string; message?: string
   };
 }
 
-describe('createSupabaseReplayStore', () => {
+describe('createNeonReplayStore', () => {
   it('maps successful insert to "inserted"', async () => {
     const db = makeSupabaseMock([null]);
-    const store = createSupabaseReplayStore(db as never);
+    const store = createNeonReplayStore(db as never);
     expect(await store.tryRecord(EVENT_ID, Date.now())).toBe('inserted');
   });
 
   it('maps unique-violation (23505) to "duplicate"', async () => {
     const db = makeSupabaseMock([{ code: '23505', message: 'duplicate key value violates unique constraint' }]);
-    const store = createSupabaseReplayStore(db as never);
+    const store = createNeonReplayStore(db as never);
     expect(await store.tryRecord(EVENT_ID, Date.now())).toBe('duplicate');
   });
 
@@ -231,7 +231,7 @@ describe('createSupabaseReplayStore', () => {
     const errSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
     try {
       const db = makeSupabaseMock([{ code: '42P01', message: 'relation does not exist' }]);
-      const store = createSupabaseReplayStore(db as never);
+      const store = createNeonReplayStore(db as never);
       expect(await store.tryRecord(EVENT_ID, Date.now())).toBe('error');
     } finally {
       errSpy.mockRestore();
@@ -239,36 +239,33 @@ describe('createSupabaseReplayStore', () => {
   });
 
   it('reports "error" when no client can be resolved (env unset)', async () => {
-    const savedUrl = process.env.SUPABASE_URL;
-    const savedKey = process.env.SUPABASE_SERVICE_ROLE_KEY;
-    const savedAnon = process.env.SUPABASE_ANON_KEY;
-    const savedViteUrl = process.env.VITE_SUPABASE_URL;
-    delete process.env.SUPABASE_URL;
-    delete process.env.VITE_SUPABASE_URL;
-    delete process.env.SUPABASE_SERVICE_ROLE_KEY;
-    delete process.env.SUPABASE_ANON_KEY;
+    const savedDbUrl = process.env.DATABASE_URL;
+    const savedNetlifyDbUrl = process.env.NETLIFY_DATABASE_URL;
+    const savedNeonDbUrl = process.env.NEON_DATABASE_URL;
+    delete process.env.DATABASE_URL;
+    delete process.env.NETLIFY_DATABASE_URL;
+    delete process.env.NEON_DATABASE_URL;
 
     try {
       // Fresh module instance so the memoized shared client resets.
       vi.resetModules();
-      const { createSupabaseReplayStore: freshStore } = await import(
+      const { createNeonReplayStore: freshStore } = await import(
         '../../netlify/functions/_lib/nip98-replay'
       );
       const store = freshStore();
       expect(await store.tryRecord(EVENT_ID, Date.now())).toBe('error');
       await expect(store.purgeExpired(Date.now())).resolves.toBeUndefined();
     } finally {
-      if (savedUrl) process.env.SUPABASE_URL = savedUrl;
-      if (savedKey) process.env.SUPABASE_SERVICE_ROLE_KEY = savedKey;
-      if (savedAnon) process.env.SUPABASE_ANON_KEY = savedAnon;
-      if (savedViteUrl) process.env.VITE_SUPABASE_URL = savedViteUrl;
+      if (savedDbUrl) process.env.DATABASE_URL = savedDbUrl;
+      if (savedNetlifyDbUrl) process.env.NETLIFY_DATABASE_URL = savedNetlifyDbUrl;
+      if (savedNeonDbUrl) process.env.NEON_DATABASE_URL = savedNeonDbUrl;
       vi.resetModules();
     }
   });
 
   it('purgeExpired deletes rows older than the TTL cutoff', async () => {
     const db = makeSupabaseMock([]);
-    const store = createSupabaseReplayStore(db as never);
+    const store = createNeonReplayStore(db as never);
     const now = Date.now();
     await store.purgeExpired(now);
     expect(db.ltCalls.length).toBeGreaterThan(0);

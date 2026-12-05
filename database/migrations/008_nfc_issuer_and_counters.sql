@@ -165,46 +165,11 @@ CREATE TABLE IF NOT EXISTS nfc_backups (
 );
 
 -- ---------------------------------------------------------------------------
--- Row Level Security — draft proposal following 001/002 pattern
--- (service_role write; public read on issuer/cards discovery mirrors;
--- service-only on opaque backup blobs). Founder + Security to confirm.
+-- Privilege hardening (Neon PostgreSQL — server role only, no PUBLIC access)
 -- ---------------------------------------------------------------------------
-ALTER TABLE nfc_issuer ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY nfc_issuer_public_read
-  ON nfc_issuer
-  FOR SELECT
-  USING (true);
-
-CREATE POLICY nfc_issuer_service_write
-  ON nfc_issuer
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
-
-ALTER TABLE nfc_cards ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY nfc_cards_public_read
-  ON nfc_cards
-  FOR SELECT
-  USING (true);
-
-CREATE POLICY nfc_cards_service_write
-  ON nfc_cards
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
-
-ALTER TABLE nfc_backups ENABLE ROW LEVEL SECURITY;
-
-CREATE POLICY nfc_backups_service_only
-  ON nfc_backups
-  FOR ALL
-  USING (
-    current_setting('request.jwt.claims', true)::jsonb ->> 'role' = 'service_role'
-  );
+REVOKE ALL ON TABLE nfc_issuer  FROM PUBLIC;
+REVOKE ALL ON TABLE nfc_cards   FROM PUBLIC;
+REVOKE ALL ON TABLE nfc_backups FROM PUBLIC;
 
 -- ---------------------------------------------------------------------------
 -- Comments for documentation

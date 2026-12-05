@@ -205,21 +205,22 @@ describe('C4 — 009 semantic defects (SEC-G2-BM-72..-75)', () => {
 // C5 — 009 re-run safety and the missing revoke
 // ---------------------------------------------------------------------------
 
-describe('C5 — 009 is fully re-run safe and revokes anon/authenticated', () => {
-  it('SEC-G2-BM-76: REVOKE ALL on the table, with service_role excluded', () => {
+describe('C5 — 009 is fully re-run safe and revokes PUBLIC access (Neon PostgreSQL)', () => {
+  it('SEC-G2-BM-76: REVOKE ALL on the table from PUBLIC, with no Supabase-only roles', () => {
     expect(flat(SQL009)).toContain(
-      'REVOKE ALL ON TABLE frost_mfa_bindings FROM anon, authenticated;',
+      'REVOKE ALL ON TABLE frost_mfa_bindings FROM PUBLIC;',
     );
     expect(flat(statement(SQL009, 'REVOKE ALL ON TABLE frost_mfa_bindings'))).not.toContain(
       'service_role',
     );
+    expect(flat(statement(SQL009, 'REVOKE ALL ON TABLE frost_mfa_bindings'))).not.toContain(
+      'anon',
+    );
   });
 
-  it('SEC-G2-BM-77: the policy is dropped-if-exists before it is created', () => {
-    const drop = SQL009.indexOf('DROP POLICY IF EXISTS fmb_service_only ON frost_mfa_bindings;');
-    const create = SQL009.indexOf('CREATE POLICY fmb_service_only');
-    expect(drop).toBeGreaterThanOrEqual(0);
-    expect(create).toBeGreaterThan(drop);
+  it('SEC-G2-BM-77: contains no Supabase PostgREST RLS policy (Neon standard Postgres)', () => {
+    expect(SQL009).not.toContain('CREATE POLICY');
+    expect(SQL009).not.toContain('request.jwt.claims');
   });
 
   it('every ADD CONSTRAINT is preceded by its own DROP CONSTRAINT IF EXISTS guard', () => {

@@ -37,9 +37,8 @@ CREATE TABLE IF NOT EXISTS nip98_seen_events (
 CREATE INDEX IF NOT EXISTS idx_nip98_seen_events_inserted_at
   ON nip98_seen_events(inserted_at);
 
--- Lock down to service role: enable RLS and create no policies, so
--- anon/authenticated roles can neither read nor write this table.
-ALTER TABLE nip98_seen_events ENABLE ROW LEVEL SECURITY;
+-- Lock down to database owner / server role (Neon PostgreSQL).
+REVOKE ALL ON TABLE nip98_seen_events FROM PUBLIC;
 
 COMMENT ON TABLE nip98_seen_events IS
   'NIP-98 replay dedupe (H-2): one row per consumed auth event id. '

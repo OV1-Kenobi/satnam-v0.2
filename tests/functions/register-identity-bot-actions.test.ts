@@ -42,9 +42,13 @@ import fs from 'node:fs';
 import path from 'node:path';
 import type { HandlerEvent } from '@netlify/functions';
 
-vi.mock('@supabase/supabase-js', () => ({
-  createClient: vi.fn(),
-}));
+vi.mock('../../netlify/functions/_lib/neon-client', () => {
+  const getNeonClient = vi.fn();
+  return {
+    getNeonClient,
+    getSharedNeonClient: () => getNeonClient(),
+  };
+});
 
 vi.mock('../../src/lib/nip98/verify', () => ({
   verifyNip98: vi.fn(),
@@ -55,9 +59,7 @@ import { BOT_ACTIONS_MIGRATION_APPLICATION_CONFIRMED } from '../../src/lib/claim
 import { GENESIS_PREV_HASH, computeRowHash, computeSpecHash } from '../../src/lib/bots/spawn-log';
 import type { SpawnEventRow, SpawnSpecPayload } from '../../src/lib/bots/spawn-log';
 
-process.env.SUPABASE_URL = 'https://test.supabase.co';
-process.env.SUPABASE_SERVICE_ROLE_KEY = 'test-service-role-key';
-process.env.SUPABASE_ANON_KEY = 'test-anon-key';
+process.env.DATABASE_URL = 'postgresql://test:test@ep-test-pooler.us-east-1.aws.neon.tech/neondb?sslmode=require';
 
 const ROOT = process.cwd();
 const GROUP = '11111111-2222-3333-4444-555555555555';
@@ -218,7 +220,7 @@ function birthRowFor(input: {
 }
 
 async function installMock(opts: MockOptions = {}): Promise<MockState> {
-  const { createClient } = await import('@supabase/supabase-js');
+  const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
   const state: MockState = {
     touched: [],
     inserts: {},
@@ -992,7 +994,7 @@ describe('Condition 1 — the bot actions keep their own per-pubkey counter', ()
 
   it('the bot limit fails closed when the counter store errors', async () => {
     const handler = await loadHandler();
-    const { createClient } = await import('@supabase/supabase-js');
+    const { getNeonClient: createClient } = await import('../../netlify/functions/_lib/neon-client');
     vi.mocked(createClient).mockReturnValue(({
       rpc: () => ({ single: async () => ({ data: null, error: null }) }),
       from: (table: string) => ({
@@ -1086,7 +1088,8 @@ describe('Condition 11 / C13 — the repository counts', () => {
     const dev = Object.keys(pkg.devDependencies ?? {}).length;
 
     expect(prod).toBe(21);
-    expect(dev).toBe(22);
+    // devDependencies is 23 after adding explicit @types/ws when @supabase/supabase-js was replaced by @neondatabase/serverless.
+    expect(dev).toBe(23);
     // The distinction is the point: the ceiling (22) applies to production deps,
     // so one slot exists — this package still adds none (§4 exclusion).
     expect(prod).toBeLessThan(22);

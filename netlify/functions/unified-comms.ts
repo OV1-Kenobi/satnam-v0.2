@@ -27,8 +27,8 @@
 
 import type { Handler, HandlerResponse } from "@netlify/functions";
 import { verifyNip98 } from '../../src/lib/nip98/verify';
-import { checkAndRecordAuthEvent, createSupabaseReplayStore } from './_lib/nip98-replay';
-import { enforceSharedRateLimit, createSupabaseRateLimitStore } from './_lib/rate-limit';
+import { checkAndRecordAuthEvent, createNeonReplayStore } from './_lib/nip98-replay';
+import { enforceSharedRateLimit, createNeonRateLimitStore } from './_lib/rate-limit';
 
 // ============================================================================
 // Constants
@@ -305,7 +305,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
 
   // Shared cross-instance tier (A-2; fail-open on store outage).
   const sharedLimit = await enforceSharedRateLimit(
-    createSupabaseRateLimitStore(),
+    createNeonRateLimitStore(),
     clientIP,
     { endpoint: 'unified-comms', limit: RATE_LIMIT_MAX_IP, windowMs: RATE_LIMIT_WINDOW_MS },
   );
@@ -336,7 +336,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
   //    duplicate-forward nuisance here. ──
   if (authOutcome.eventId) {
     const replay = await checkAndRecordAuthEvent(
-      createSupabaseReplayStore(),
+      createNeonReplayStore(),
       authOutcome.eventId,
       { outagePolicy: 'fail-open' },
     );
