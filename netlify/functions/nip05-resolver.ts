@@ -1,6 +1,6 @@
 // Ported from v1 netlify/functions_active/nip05-resolver.ts
 // Stripped: JWT middleware (none present — this function uses only public Supabase reads)
-//   getRequestClient → replaced with direct @supabase/supabase-js createClient
+//   getRequestClient → replaced with direct Neon Postgres reads (getNeonClient)
 //   import paths updated for v2 netlify/functions/ directory structure
 //   Hybrid DID/PKARR verification metadata removed (scope cut for v2 initial phase)
 // Kept: Rate limiting, NIP-05 resolution, issuer_registry lookup, security headers
@@ -20,7 +20,7 @@ import type { Handler, HandlerResponse } from "@netlify/functions";
 import { getNeonClient } from "./_lib/neon-client";
 
 // ============================================================================
-// Supabase client (service role — Netlify env vars, never exposed to client)
+// Neon Postgres client (server-side DATABASE_URL, never exposed to client)
 // ============================================================================
 
 function getSupabase() {

@@ -56,7 +56,6 @@ function isStaticAsset(url) {
 function isUncacheable(url) {
   return (
     url.protocol === 'chrome-extension:' ||
-    url.hostname.includes('supabase.co') ||  // DB calls go through netlify functions
     url.hostname.includes('wss:')             // WebSocket — not cacheable
   );
 }
