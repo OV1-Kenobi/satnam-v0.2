@@ -78,7 +78,7 @@ REVOKE ALL ON TABLE rate_limit_counters FROM PUBLIC;
 
 COMMENT ON TABLE rate_limit_counters IS
   'Shared cross-instance rate-limit counters (A-2). Identifier is the '
-  || 'client IP string; fixed windows; consumed via increment_rate_limit '
-  || 'RPC. Fail-open in app layer on store outage (see _lib/rate-limit.ts).';
+  'client IP string; fixed windows; consumed via increment_rate_limit '
+  'RPC. Fail-open in app layer on store outage (see _lib/rate-limit.ts).';
 
 COMMIT;

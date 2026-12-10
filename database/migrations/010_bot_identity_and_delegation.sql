@@ -142,8 +142,8 @@ $$;
 
 COMMENT ON FUNCTION text_array_all_match(text[], text) IS
   'Pure IMMUTABLE predicate: true when every element of p_values matches the '
-  || 'POSIX pattern p_pattern. Used by CHECK constraints on text[] columns '
-  || '(relay_hints, approver_pubkeys) because CHECK cannot contain a subquery.';
+  'POSIX pattern p_pattern. Used by CHECK constraints on text[] columns '
+  '(relay_hints, approver_pubkeys) because CHECK cannot contain a subquery.';
 
 -- =============================================================================
 -- 1. nostr_identity_bindings
@@ -405,9 +405,9 @@ REVOKE ALL ON TABLE approval_policies       FROM PUBLIC;
 -- =============================================================================
 COMMENT ON TABLE nostr_identity_bindings IS
   'Bot/agent Nostr identity registration (BotFather-analogue, "who the bot can speak as"). '
-  || 'Tenant key is group_id. status is the kill switch: the signer must refuse '
-  || 'sign-event unless status = active. S1: no key material — custody_mode names the '
-  || 'signing route (remote_signer | local_signer | nip07), never the key.';
+  'Tenant key is group_id. status is the kill switch: the signer must refuse '
+  'sign-event unless status = active. S1: no key material — custody_mode names the '
+  'signing route (remote_signer | local_signer | nip07), never the key.';
 
 COMMENT ON COLUMN nostr_identity_bindings.pubkey IS
   'Hex-encoded Nostr public key (64 lowercase hex chars). Never store nsec here (S1).';
