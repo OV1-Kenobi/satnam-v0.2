@@ -118,7 +118,7 @@ if (isMain) {
   }
   const dbUrl = fs.readFileSync(dropFile, 'utf8').trim();
   const here = path.dirname(fileURLToPath(import.meta.url));
-  const migrationsDir = path.resolve(here, '..', '..', 'database', 'migrations');
+  const migrationsDir = path.resolve(here, '..', 'database', 'migrations');
   const { err } = await runMigrations(dbUrl, migrationsDir);
   process.exit(err > 0 ? 1 : 0);
 }
