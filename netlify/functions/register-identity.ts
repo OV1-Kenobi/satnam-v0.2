@@ -11,9 +11,9 @@
  *
  * Auth: NIP-98 required. No nsec is ever transmitted — only the pubkey
  * is extracted from the verified auth event. No key material is stored
- * in Supabase (S1 invariant).
+ * server-side in the database (S1 invariant).
  *
- * Rate limiting: per-pubkey (10/hour) enforced via Supabase rate_limits table.
+ * Rate limiting: per-pubkey (10/hour) enforced via the rate_limits table on Neon.
  *
  * Body: { username: string, lud16?: string }
  * Returns: { success: true, nip05: "username@satnam.pub" }
@@ -179,7 +179,7 @@ function getClientIP(headers: Record<string, string | undefined>): string {
 }
 
 // ============================================================================
-// Per-pubkey rate limiting (Supabase rate_limits table)
+// Per-pubkey rate limiting (Neon rate_limits table)
 // ============================================================================
 
 async function checkPubkeyRateLimit(
@@ -2836,7 +2836,7 @@ export const handler: Handler = async (event): Promise<HandlerResponse> => {
     return errorResponse(400, 'Invalid Lightning address format (expected user@domain.tld)', requestOrigin);
   }
 
-  // ── Per-pubkey rate limit (Supabase) ──
+  // ── Per-pubkey rate limit (Neon) ──
   const withinLimit = await checkPubkeyRateLimit(supabase, pubkey);
   if (!withinLimit) {
     return errorResponse(429, 'Rate limit exceeded: max 10 registrations per hour per identity.', requestOrigin);
