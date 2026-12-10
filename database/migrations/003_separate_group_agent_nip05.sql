@@ -31,7 +31,11 @@ CREATE TABLE IF NOT EXISTS group_nip05_identifiers (
   pubkey TEXT NOT NULL CHECK (pubkey ~ '^[0-9a-f]{64}$'),
   is_active BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE(username, domain)
+  UNIQUE(username, domain),
+  -- The *_lightning_addresses tables FK on username alone, so username must be
+  -- unique by itself, not just per (username, domain). Domain is defaulted to
+  -- 'satnam.pub' and not user-selectable, so this preserves directory intent.
+  UNIQUE(username)
 );
 CREATE INDEX IF NOT EXISTS idx_group_nip05_group ON group_nip05_identifiers(group_id);
 CREATE INDEX IF NOT EXISTS idx_group_nip05_domain ON group_nip05_identifiers(domain);
@@ -61,7 +65,11 @@ CREATE TABLE IF NOT EXISTS agent_nip05_identifiers (
   pubkey TEXT NOT NULL CHECK (pubkey ~ '^[0-9a-f]{64}$'),
   is_active BOOLEAN NOT NULL DEFAULT true,
   created_at TIMESTAMPTZ NOT NULL DEFAULT now(),
-  UNIQUE(username, domain)
+  UNIQUE(username, domain),
+  -- The *_lightning_addresses tables FK on username alone, so username must be
+  -- unique by itself, not just per (username, domain). Domain is defaulted to
+  -- 'satnam.pub' and not user-selectable, so this preserves directory intent.
+  UNIQUE(username)
 );
 CREATE INDEX IF NOT EXISTS idx_agent_nip05_agent ON agent_nip05_identifiers(agent_profile_id);
 CREATE INDEX IF NOT EXISTS idx_agent_nip05_domain ON agent_nip05_identifiers(domain);

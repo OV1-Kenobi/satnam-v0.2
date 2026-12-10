@@ -155,9 +155,9 @@ REVOKE ALL ON TABLE sign_event_audit FROM PUBLIC;
 -- =============================================================================
 COMMENT ON TABLE sign_event_audit IS
   'Sign-event delegation/authorization decisions (allowed or denied) per group. '
-  || 'Append-only by intent. group_id is the canonical tenant key; tenant_scope is '
-  || 'a non-authoritative label only. S1: no key material — decisions are recorded, '
-  || 'never the key or the signing means.';
+  'Append-only by intent. group_id is the canonical tenant key; tenant_scope is '
+  'a non-authoritative label only. S1: no key material — decisions are recorded, '
+  'never the key or the signing means.';
 
 COMMENT ON COLUMN sign_event_audit.actor_pubkey IS
   'Pubkey the request purported to act as. 64 lowercase hex. Public key only (S1).';

@@ -227,9 +227,9 @@ CREATE INDEX IF NOT EXISTS idx_nib_expiry
 
 COMMENT ON COLUMN nostr_identity_bindings.expires_at IS
   'Lifetime of this bound identity, and the revocation bound a credential must not outlive. '
-  || 'NULL means permanent and must be copied into the credential as null (the credential still gets a short not_after: a permanent identity does NOT get a permanent credential). '
-  || 'Required for role = offspring (nib_offspring_expiry_required); optional for adult, guardian and steward. '
-  || 'Enforced at the decision point and recorded in spawn_events as a tombstone; never written by a scheduler.';
+  'NULL means permanent and must be copied into the credential as null (the credential still gets a short not_after: a permanent identity does NOT get a permanent credential). '
+  'Required for role = offspring (nib_offspring_expiry_required); optional for adult, guardian and steward. '
+  'Enforced at the decision point and recorded in spawn_events as a tombstone; never written by a scheduler.';
 
 -- =============================================================================
 -- 2. spawn_events — the append-only birth/death chain  (C-3, C-4)
@@ -656,8 +656,8 @@ REVOKE ALL ON TABLE spawn_events FROM PUBLIC;
 
 COMMENT ON TABLE spawn_events IS
   'Append-only birth/death chain for Bot-Mother lineage ("when a child was born, and when it died"). '
-  || 'row_hash commits to the domain tag, the predecessor hash and the eleven-member row payload; group_id is the canonical tenant key and a group that has lineage cannot be deleted (ON DELETE RESTRICT). '
-  || 'Service-role only: no browser read. S1: no key material - the chain records evidence about births and deaths, never the means of signing.';
+  'row_hash commits to the domain tag, the predecessor hash and the eleven-member row payload; group_id is the canonical tenant key and a group that has lineage cannot be deleted (ON DELETE RESTRICT). '
+  'Service-role only: no browser read. S1: no key material - the chain records evidence about births and deaths, never the means of signing.';
 
 COMMENT ON COLUMN spawn_events.seq IS
   'Insertion order and chain position. Ordering is seq, not created_at.';

@@ -41,7 +41,7 @@ CREATE INDEX IF NOT EXISTS idx_group_members_status ON group_members(group_id, s
 
 COMMENT ON COLUMN group_members.status IS
   'Consent lifecycle (M-1): active = member consented (creator or via '
-  || 'member_consent action); invited = batch-provisioned, not yet '
-  || 'consenting. Privilege decisions must treat invited as non-member.';
+  'member_consent action); invited = batch-provisioned, not yet '
+  'consenting. Privilege decisions must treat invited as non-member.';
 
 COMMIT;
